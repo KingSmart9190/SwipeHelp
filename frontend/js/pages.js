@@ -199,6 +199,16 @@ function initRegister() {
    ============================================================ */
 let swipeEngine = null;
 
+function isNeedExpired(deadlineStr) {
+  if (!deadlineStr || /open/i.test(deadlineStr)) return false;
+  const parsed = new Date(deadlineStr);
+  if (isNaN(parsed.getTime())) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  parsed.setHours(23, 59, 59, 999);
+  return parsed < today;
+}
+
 function renderDiscover() {
   updateAvatar();
   const container = document.getElementById('swipe-container');
@@ -208,22 +218,24 @@ function renderDiscover() {
   /* Clear previous */
   container.innerHTML = '';
   noCards.classList.remove('show');
+  document.querySelector('.swipe-actions')?.classList.remove('is-hidden');
+  document.querySelector('.desktop-swipe-hint')?.classList.remove('is-hidden');
+  document.querySelector('.swipe-hint')?.classList.remove('is-hidden');
 
-  const remaining = AppState.needsQueue.slice(AppState.currentNeedIdx);
+  const isSavedView = AppState.activeFilter === 'saved';
+  const remaining = isSavedView
+    ? AppState.savedNeeds.slice(AppState.savedIdx || 0)
+    : AppState.needsQueue.slice(AppState.currentNeedIdx);
+
   if (remaining.length === 0) {
-    showNoCrards();
+    showNoCrards(isSavedView);
     return;
   }
 
   /* Update aside panel with top card */
   if (window._updateAsidePanel) window._updateAsidePanel(remaining[0]);
 
-  /* Render top 3 cards (stack illusion) */
-  const toRender = remaining.slice(0, 3);
-  toRender.reverse().forEach((need, i) => {
-    const isTop = i === toRender.length - 1;
-    container.appendChild(buildNeedCard(need, isTop));
-  });
+  container.appendChild(buildNeedCard(remaining[0]));
 
   /* Init swipe engine once */
   if (!swipeEngine) {
@@ -232,51 +244,136 @@ function renderDiscover() {
       threshold: 70,
       onSwipeRight: (card) => handleSwipeRight(card),
       onSwipeLeft:  (card) => handleSwipeLeft(card),
+      onSwipeUp:    (card) => handleSaveForLater(card),
     });
   }
 
-  /* Button actions */
-  document.getElementById('btn-pass')?.addEventListener('click', () => {
+  /* Button actions — identical behavior to swipe and keyboard */
+  document.getElementById('btn-pass').onclick = () => {
     swipeEngine.triggerSwipe('left');
-  });
-  document.getElementById('btn-contribute')?.addEventListener('click', () => {
-    openPayPage();
-  });
+  };
+  document.getElementById('btn-save').onclick = () => {
+    swipeEngine.triggerSwipe('up');
+  };
+  document.getElementById('btn-contribute').onclick = () => {
+    swipeEngine.triggerSwipe('right');
+  };
 }
 
-function buildNeedCard(need, isTop) {
-  const pctVal = pct(need.amount, need.goal);
-  const rem    = need.goal - need.amount;
-  const bc     = categoryBadgeClass(need.category);
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function downloadProofSummary(need) {
+  const summaryText = [
+    'SwipeHelp — Supporting Document & Verification Summary',
+    '====================================================',
+    `Request: ${need.title}`,
+    `Requester: ${need.name} (${need.location})`,
+    `Category: ${need.category}`,
+    `Goal: ${formatGHS(need.goal)} | Raised so far: ${formatGHS(need.amount)}`,
+    `Direct payout to: ${need.payoutTo || 'Verified institution'}`,
+    `Document on file: ${need.proof} (${need.proofType || 'File'})`,
+    `Verification status: ${need.verified ? 'Verified' : 'Pending review'}`,
+    `Reviewed by: ${need.verifiedBy || 'SwipeHelp Trust Team'}`,
+    `Review scope: ${need.verifiedHow || 'Private identity and documentation check'}`,
+    '',
+    'Privacy note: This public verification summary confirms checks completed without',
+    'exposing personal IDs or raw invoices. To request a redacted invoice, submit a',
+    'request inside the card — requests are reviewed by the SwipeHelp Trust Team.',
+  ].join('\n');
+
+  const blob = new Blob([summaryText], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `swipehelp-verification-${need.id}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('Downloaded verification summary (.txt)', 'success');
+}
+
+function buildNeedCard(need) {
+  const bc        = categoryBadgeClass(need.category);
+  const proofName = (need.proof || 'Supporting document').replace(/\s+attached$/i, '');
+  const hasDoc    = proofName && !/^no document/i.test(proofName);
+  const expired   = isNeedExpired(need.deadline);
+
+  const verifBadge = need.verified
+    ? '<span class="verif-pill">✔ Identity and need verified</span>'
+    : '<span class="verif-pill verif-pill-pending">⏳ Verification pending</span>';
+
+  const expiredBadge = expired
+    ? '<span class="verif-pill verif-pill-expired">⏰ Expired</span>'
+    : '';
+
+  const verifBy   = escapeHtml(need.verifiedBy || (need.verified ? 'SwipeHelp Trust Team' : 'Pending review'));
+  const verifHow  = escapeHtml(need.verifiedHow || (need.verified
+    ? 'Requester identity and institutional obligation were privately confirmed by our review team.'
+    : 'Documentation submitted; SwipeHelp Trust Team is completing a private review before payout.'));
+
+  let proofActionsHtml = '';
+  let proofExplainHtml = '';
+  if (need.proofUrl) {
+    proofActionsHtml = `
+      <a href="${need.proofUrl}" download="${escapeHtml(need.proofFileName || 'supporting-document')}" class="proof-action-btn" data-no-swipe>
+        Download file
+      </a>`;
+    proofExplainHtml = '<div class="proof-action-note">Downloads the document uploaded with this request.</div>';
+  } else if (hasDoc) {
+    proofActionsHtml = `
+      <button type="button" class="proof-action-btn" data-action="download-summary" data-no-swipe>
+        Download summary
+      </button>
+      <button type="button" class="proof-action-btn proof-action-secondary ${need.accessRequested ? 'requested' : ''}" data-action="request-access" data-no-swipe ${need.accessRequested ? 'disabled' : ''}>
+        ${need.accessRequested ? 'Requested from Trust Team ✓' : 'Request invoice'}
+      </button>`;
+    proofExplainHtml = '<div class="proof-action-note"><strong>Download summary</strong> gives a .txt record of verification checks. <strong>Request invoice</strong> sends a redacted-copy request to the SwipeHelp Trust Team.</div>';
+  }
+
+  const deadlineText = need.deadline
+    ? (expired ? ` · Expired (${escapeHtml(need.deadline)})` : ` · Needed by ${escapeHtml(need.deadline)}`)
+    : '';
 
   const div = document.createElement('div');
   div.className = 'need-card';
   div.dataset.id = need.id;
-  if (!isTop) {
-    div.style.position  = 'absolute';
-    div.style.top       = '0';
-    div.style.left      = '0';
-    div.style.right     = '0';
-    div.style.transform = 'scale(0.97) translateY(8px)';
-    div.style.zIndex    = '0';
-    div.style.pointerEvents = 'none';
-  }
 
   div.innerHTML = `
     <div class="stamp stamp-yes">HELP ♥</div>
     <div class="stamp stamp-no">SKIP</div>
+    <div class="stamp stamp-save">SAVED</div>
     <div class="card-header">
       <div class="tag-row">
-        <span class="badge ${bc}">${need.category}</span>
-        ${need.verified ? '<span class="verif-pill">✔ Verified</span>' : ''}
+        <span class="badge ${bc}">${escapeHtml(need.category)}</span>
+        ${verifBadge}
+        ${expiredBadge}
       </div>
-      <h3>${need.title}</h3>
-      <p class="meta">${need.name} · ${need.location}</p>
-      <p class="story">${need.story}</p>
+      <div class="verif-explainer ${need.verified ? '' : 'is-pending'}">
+        <strong>${verifBy}:</strong> ${verifHow}
+      </div>
+      <h3>${escapeHtml(need.title)}</h3>
+      <p class="meta">${escapeHtml(need.name)} · ${escapeHtml(need.location)}${deadlineText}</p>
+      <p class="story">${escapeHtml(need.story)}</p>
     </div>
     <div class="proof-row">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-      ${need.proof}
+      <div class="proof-top">
+        <div class="proof-info">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2-2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <div class="proof-text">
+            <strong>${escapeHtml(proofName)}</strong>
+            <span>${hasDoc ? (need.proofUrl ? 'File ready to download' : `${escapeHtml(need.proofType || 'PDF')} · Preview hidden (personal details redacted for privacy)`) : 'No document uploaded yet'}</span>
+          </div>
+        </div>
+        ${proofActionsHtml ? `<div class="proof-actions">${proofActionsHtml}</div>` : ''}
+      </div>
+      ${proofExplainHtml}
     </div>
     <div class="amount-row">
       <span class="amount-big">${formatGHS(need.amount)}</span>
@@ -285,15 +382,38 @@ function buildNeedCard(need, isTop) {
     ${buildProgressBar(need.amount, need.goal)}
     ${buildStatsRow(need.amount, need.goal, need.donors)}
   `;
+
+  div.querySelector('[data-action="download-summary"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    downloadProofSummary(need);
+  });
+
+  const reqBtn = div.querySelector('[data-action="request-access"]');
+  reqBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    need.accessRequested = true;
+    reqBtn.textContent = 'Requested from Trust Team ✓';
+    reqBtn.classList.add('requested');
+    reqBtn.disabled = true;
+    showToast('Request sent to SwipeHelp Trust Team. They will email a redacted invoice if approved.', 'success');
+  });
+
   return div;
+}
+
+function advanceQueueAfterAction() {
+  if (AppState.activeFilter === 'saved') {
+    AppState.savedIdx = (AppState.savedIdx || 0) + 1;
+  } else {
+    AppState.nextNeed();
+  }
 }
 
 function handleSwipeRight(card) {
   const id   = parseInt(card.dataset.id);
-  const need = AppState.needsQueue.find(n => n.id === id);
-  AppState.nextNeed();
-  showToast(`💚 Saved: ${need?.title}`, 'success');
-  if (need) AppState.savedNeeds.push(need);
+  const need = AppState.needsQueue.find(n => n.id === id) || AppState.savedNeeds.find(n => n.id === id);
+  advanceQueueAfterAction();
+  showToast(`Opening contribution for ${need?.title}`, 'success');
   refreshDiscoverAfterSwipe();
   if (window._updateSidebarImpact) window._updateSidebarImpact();
   openPayPage(need);
@@ -301,34 +421,53 @@ function handleSwipeRight(card) {
 
 function handleSwipeLeft(card) {
   const id   = parseInt(card.dataset.id);
-  const need = AppState.needsQueue.find(n => n.id === id);
-  AppState.nextNeed();
+  const need = AppState.needsQueue.find(n => n.id === id) || AppState.savedNeeds.find(n => n.id === id);
+  advanceQueueAfterAction();
   showToast(`Skipped – ${need?.title}`);
   refreshDiscoverAfterSwipe();
-  /* Update aside with the new top card */
-  const nextNeed = AppState.currentNeed;
-  if (nextNeed && window._updateAsidePanel) window._updateAsidePanel(nextNeed);
+}
+
+function handleSaveForLater(card) {
+  const id   = parseInt(card.dataset.id);
+  const need = AppState.needsQueue.find(n => n.id === id) || AppState.savedNeeds.find(n => n.id === id);
+  if (need && !AppState.savedNeeds.some(n => n.id === need.id)) {
+    AppState.savedNeeds.push(need);
+  }
+  advanceQueueAfterAction();
+  if (window._updateFilterCounts) window._updateFilterCounts();
+  showToast(`Saved for later – ${need?.title}`, 'success');
+  refreshDiscoverAfterSwipe();
 }
 
 function refreshDiscoverAfterSwipe() {
-  /* Promote next card */
-  const remaining = document.querySelectorAll('.swipe-wrapper .need-card:not([style*="display: none"])');
-  if (remaining.length > 0) {
-    const next = remaining[remaining.length - 1];
-    next.style.position     = '';
-    next.style.transform    = '';
-    next.style.zIndex       = '';
-    next.style.pointerEvents = '';
-  } else if (AppState.currentNeedIdx >= AppState.needsQueue.length) {
-    showNoCrards();
-  }
+  renderDiscover();
 }
 
-function showNoCrards() {
+function showNoCrards(isSavedView = false) {
   const noCards   = document.getElementById('no-cards-state');
   const container = document.getElementById('swipe-container');
   if (container) container.innerHTML = '';
-  if (noCards)   noCards.classList.add('show');
+  if (noCards) {
+    const h3 = noCards.querySelector('h3');
+    const p  = noCards.querySelector('p');
+    if (isSavedView) {
+      if (h3) h3.textContent = 'No saved requests right now';
+      if (p)  p.textContent = 'Press Space or tap Save for later on any request to bookmark it here.';
+    } else {
+      if (h3) h3.textContent = "You've seen everything!";
+      if (p)  p.textContent = 'Come back later, or post your own need.';
+    }
+    noCards.classList.add('show');
+  }
+  document.querySelector('.swipe-actions')?.classList.add('is-hidden');
+  document.querySelector('.desktop-swipe-hint')?.classList.add('is-hidden');
+  document.querySelector('.swipe-hint')?.classList.add('is-hidden');
+  const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setT('aside-payout-to', '—');
+  setT('aside-deadline', '—');
+  setT('aside-donor-summary', isSavedView ? 'No saved request selected' : 'All current needs reviewed');
+  const donorsBox = document.getElementById('aside-recent-donors');
+  if (donorsBox) donorsBox.innerHTML = '';
 }
 
 /* ============================================================
@@ -360,7 +499,11 @@ function renderPayPage(need) {
   document.getElementById('pay-mini-donors').textContent = `${need.donors} donors`;
   document.getElementById('pay-mini-rem').textContent    = `${formatGHS(rem)} to go`;
   const bar = document.getElementById('pay-progress-bar');
-  if (bar) bar.style.width = pctVal + '%';
+  if (bar) {
+    bar.style.width = pctVal + '%';
+    bar.setAttribute('aria-valuenow', pctVal);
+    bar.setAttribute('aria-valuetext', `${pctVal}% funded; ${formatGHS(need.amount)} raised of ${formatGHS(need.goal)} goal`);
+  }
 
   /* Reset to default selection */
   selectedAmount = 50;
@@ -446,6 +589,25 @@ function submitContribution() {
   /* Update mock state */
   need.amount  = Math.min(need.amount + selectedAmount, need.goal);
   need.donors += 1;
+  need.recentDonors = [
+    { name: AppState.user?.name || 'You', amount: selectedAmount, time: 'Just now' },
+    ...(need.recentDonors || []),
+  ];
+
+  const asideList = document.getElementById('aside-activity-list');
+  if (asideList) {
+    const actItem = document.createElement('div');
+    actItem.className = 'activity-item';
+    actItem.innerHTML = `
+      <div class="activity-icon">💚</div>
+      <div class="activity-info">
+        <div class="act-title">${escapeHtml(need.title)}</div>
+        <div class="act-sub">${escapeHtml(AppState.user?.name || 'You')} · Just now</div>
+      </div>
+      <span class="activity-amt">${formatGHS(selectedAmount)}</span>
+    `;
+    asideList.prepend(actItem);
+  }
 
   if (window._updateSidebarImpact) window._updateSidebarImpact();
 
@@ -460,7 +622,8 @@ function submitContribution() {
    ============================================================ */
 function initPostNeed() {
   const form = document.getElementById('post-form');
-  if (!form) return;
+  if (!form || form.dataset.bound === 'true') return;
+  form.dataset.bound = 'true';
 
   /* File upload */
   const uploadZone  = document.getElementById('upload-zone');
@@ -492,21 +655,33 @@ function initPostNeed() {
     if (!title || !amount || !story) { showToast('Please fill in all required fields.', 'error'); return; }
     if (amount < 1) { showToast('Amount must be at least GH₵ 1.', 'error'); return; }
 
+    const uploadedFile = fileInput?.files[0] || null;
     const newNeed = {
-      id:       Date.now(),
+      id:            Date.now(),
       title,
-      name:     AppState.user?.name?.split(' ')[0] + ' ' + (AppState.user?.name?.split(' ')[1]?.[0] || '') + '.',
-      location: 'Ghana',
+      name:          AppState.user?.name?.split(' ')[0] + ' ' + (AppState.user?.name?.split(' ')[1]?.[0] || '') + '.',
+      location:      'Ghana',
       category,
       story,
-      amount:   0,
-      goal:     amount,
-      donors:   0,
-      proof:    fileInput?.files[0]?.name ? fileInput.files[0].name + ' attached' : 'No document attached',
-      verified: false,
+      amount:        0,
+      goal:          amount,
+      donors:        0,
+      proof:         uploadedFile ? uploadedFile.name + ' attached' : 'No document attached',
+      proofFileName: uploadedFile?.name || null,
+      proofUrl:      uploadedFile ? URL.createObjectURL(uploadedFile) : null,
+      verified:      false,
+      verifiedBy:    'Pending review',
+      verifiedHow:   uploadedFile
+        ? 'Document uploaded; awaiting SwipeHelp Trust Team verification.'
+        : 'No supporting document attached yet.',
+      payoutTo:      'Verified institution / recipient escrow',
+      recentDonors:  [],
+      deadline:      'Open until funded',
     };
 
     AppState.needsQueue.unshift(newNeed);
+    AppState.currentNeedIdx = 0;
+    if (window._updateFilterCounts) window._updateFilterCounts();
     form.reset();
     filePreview.classList.remove('show');
 
@@ -580,11 +755,17 @@ function updateAvatar() {
 function initChipFilters() {
   document.querySelectorAll('[data-filter]').forEach(chip => {
     chip.addEventListener('click', () => {
-      document.querySelectorAll('[data-filter]').forEach(c => c.classList.remove('active'));
-      chip.classList.add('active');
       const filter = chip.dataset.filter;
+      AppState.activeFilter = filter;
+      document.querySelectorAll('[data-filter]').forEach(c => {
+        const selected = c.dataset.filter === filter;
+        c.classList.toggle('active', selected);
+        c.setAttribute('aria-pressed', selected);
+      });
 
-      if (filter === 'all') {
+      if (filter === 'saved') {
+        AppState.savedIdx = 0;
+      } else if (filter === 'all') {
         AppState.currentNeedIdx = 0;
       } else {
         /* Reorder: matching category first */
@@ -663,27 +844,76 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ---- Keyboard shortcuts (desktop) ---- */
   document.addEventListener('keydown', (e) => {
     if (AppState.currentPage !== 'page-discover') return;
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-    if (e.key === 'ArrowLeft')  swipeEngine?.triggerSwipe('left');
-    if (e.key === 'ArrowRight') swipeEngine?.triggerSwipe('right');
-    if (e.key === ' ') { e.preventDefault(); swipeEngine?.triggerSwipe('right'); }
+    if (e.target.closest('button, a, input, textarea, select, [contenteditable="true"]')) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      swipeEngine?.triggerSwipe('left');
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      swipeEngine?.triggerSwipe('right');
+    } else if (e.code === 'Space' || e.key === ' ') {
+      e.preventDefault();
+      swipeEngine?.triggerSwipe('up');
+    }
   });
 
-  /* ---- Aside panel: live preview update ---- */
+  /* ---- Aside panel: donor & payout details (no duplicate card) ---- */
   window._updateAsidePanel = function(need) {
     if (!need) return;
-    const bc = categoryBadgeClass(need.category);
-    const badgeRow = document.getElementById('aside-badge-row');
-    if (badgeRow) badgeRow.innerHTML = `<span class="badge ${bc}">${need.category}</span>${need.verified ? '<span class="verif-pill">✔ Verified</span>' : ''}`;
     const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    setT('aside-title', need.title);
-    setT('aside-meta', `${need.name} · ${need.location}`);
-    setT('aside-story', need.story);
-    setT('aside-amount', formatGHS(need.amount));
-    setT('aside-goal', ` of ${formatGHS(need.goal)} goal`);
-    const bar = document.getElementById('aside-progress');
-    if (bar) bar.style.width = pct(need.amount, need.goal) + '%';
+    setT('aside-payout-to', need.payoutTo || 'Verified institution (paid directly)');
+    const expired = isNeedExpired(need.deadline);
+    const deadlineLabel = need.deadline
+      ? (expired ? `Expired (${need.deadline})` : need.deadline)
+      : 'Open until funded';
+    setT('aside-deadline', deadlineLabel);
+
+    const avg = need.donors > 0 ? Math.round(need.amount / need.donors) : 0;
+    const donorSummary = need.donors > 0
+      ? `${need.donors} ${need.donors === 1 ? 'donor' : 'donors'} · avg ${formatGHS(avg)}`
+      : 'Be the first donor';
+    setT('aside-donor-summary', donorSummary);
+
+    const donorsBox = document.getElementById('aside-recent-donors');
+    if (donorsBox) {
+      const donors = need.recentDonors || [];
+      if (donors.length === 0) {
+        donorsBox.innerHTML = '<div class="aside-supporters-empty">No contributions yet for this request.</div>';
+      } else {
+        donorsBox.innerHTML = `
+          <div class="aside-supporters-label">Recent supporters for this request</div>
+          ${donors.slice(0, 3).map(d => `
+            <div class="aside-supporter-row">
+              <span>${escapeHtml(d.name)} <small>· ${escapeHtml(d.time)}</small></span>
+              <strong>${formatGHS(d.amount)}</strong>
+            </div>
+          `).join('')}
+        `;
+      }
+    }
   };
+
+  /* ---- Filter counts sync ---- */
+  window._updateFilterCounts = function() {
+    const total = AppState.needsQueue.length;
+    const saved = AppState.savedNeeds.length;
+    document.querySelectorAll('[data-count-for]').forEach(el => {
+      const cat = el.dataset.countFor;
+      if (cat === 'all') el.textContent = total;
+      else if (cat === 'saved') el.textContent = saved;
+      else el.textContent = AppState.needsQueue.filter(n => n.category === cat).length;
+    });
+    document.querySelectorAll('.discover-mobile-filters .chip').forEach(chip => {
+      const cat = chip.dataset.filter;
+      let count = 0;
+      let label = cat;
+      if (cat === 'all') { count = total; label = 'All'; }
+      else if (cat === 'saved') { count = saved; label = 'Saved'; }
+      else count = AppState.needsQueue.filter(n => n.category === cat).length;
+      chip.textContent = `${label} (${count})`;
+    });
+  };
+  window._updateFilterCounts();
 
   /* ---- Sidebar impact counter update ---- */
   window._updateSidebarImpact = function() {
@@ -691,7 +921,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const count = AppState.activityLog.filter(e => e.type === 'donation').length;
     const sv = document.getElementById('sidebar-total');
     const sc = document.getElementById('sidebar-count');
+    const ssum = document.getElementById('sidebar-summary-total');
     if (sv) sv.textContent = formatGHS(total);
+    if (ssum) ssum.textContent = formatGHS(total);
     if (sc) sc.textContent = `${count} ${count === 1 ? 'life' : 'lives'} helped`;
   };
 });
