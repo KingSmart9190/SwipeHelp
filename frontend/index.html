@@ -90,14 +90,23 @@
           </div>
 
           <div class="hero-right">
-            <div class="hero-star-wrapper">
-              <!-- Layer 1: Ambient glowing outer 4-sided star (outside animation) -->
+            <!-- SVG definition for smooth Love (Heart) Shape clipping -->
+            <svg width="0" height="0" style="position:absolute;pointer-events:none;">
+              <defs>
+                <clipPath id="love-shape" clipPathUnits="objectBoundingBox">
+                  <path d="M 0.5,0.95 C 0.15,0.68 0.02,0.45 0.02,0.28 C 0.02,0.12 0.14,0.02 0.29,0.02 C 0.39,0.02 0.46,0.08 0.5,0.18 C 0.54,0.08 0.61,0.02 0.71,0.02 C 0.86,0.02 0.98,0.12 0.98,0.28 C 0.98,0.45 0.85,0.68 0.5,0.95 Z" />
+                </clipPath>
+              </defs>
+            </svg>
+
+            <div class="hero-star-wrapper hero-love-wrapper">
+              <!-- Layer 1: Ambient glowing outer love shape (outside animation) -->
               <div class="star-backdrop star-backdrop-ambient"></div>
-              <!-- Layer 2: Green border frame inside the star -->
+              <!-- Layer 2: Green border frame inside the love shape -->
               <div class="star-border-frame"></div>
               <!-- Layer 3: Inner accent border line -->
               <div class="star-border-accent"></div>
-              <!-- Layer 4: White 4-sided star video container -->
+              <!-- Layer 4: White love-shaped video container -->
               <div class="hero-video-star">
                 <video class="hero-video" autoplay loop muted playsinline poster="assets/Help.png">
                   <source src="assets/Businessman Receiving Cash From Helping Hands_processed.mp4" type="video/mp4" />
