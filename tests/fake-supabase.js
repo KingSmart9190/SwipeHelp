@@ -1,0 +1,146 @@
+/* A stand-in for supabase-js, injected into the page by ui.test.mjs to test Supabase mode
+   without a real project. It keeps tables in memory, records every call in window.__calls,
+   and fails on demand: window.__fail = { 'insert skipped_needs': { message, code } }. */
+(() => {
+  const now = Date.now();
+  const user = { id: 'user-1', email: 'kofi@example.com', user_metadata: { full_name: 'Kofi Asante', role: 'donor' } };
+  const needRow = (id, title, category, goal, raised, extra = {}) => ({
+    id, owner_id: null, requester_name: 'Ama M.', title, category, story: `Story for ${title}`, story_more: null,
+    location: 'Kumasi', goal: String(goal), amount_raised: String(raised), donor_count: 3, deadline: '2099-01-31',
+    payout_to: 'Verified school (paid directly)', proof_path: null, proof_name: 'Fee invoice', proof_type: 'PDF · 240 KB',
+    verification_status: 'verified', verified_by: 'SwipeHelp Trust Team', verification_note: 'Checked.',
+    created_at: new Date(now - id * 1000).toISOString(), ...extra,
+  });
+
+  const db = {
+    profiles: [{ id: user.id, full_name: 'Kofi Asante', role: 'donor' }],
+    needs: [
+      needRow(1, 'Remote school fees', 'Education', 2000, 1450),
+      needRow(2, 'Remote electricity bill', 'Utilities', 480, 320),
+      needRow(3, 'Remote rent', 'Rent', 900, 450),
+    ],
+    contributions: [{ need_id: 2, donor_id: 'someone', donor_name: 'Esi O.', amount: '80', created_at: new Date(now - 5 * 60000).toISOString() }],
+    saved_needs: [{ need_id: 3, created_at: new Date(now).toISOString() }],
+    skipped_needs: [],
+    copy_requests: [],
+  };
+  const calls = [];
+  window.__db = db;
+  window.__calls = calls;
+  window.__fail = {};
+  window.__session = window.__startSignedIn === false ? null : { user };
+  const listeners = [];
+
+  const result = (data, error = null) => Promise.resolve({ data: error ? null : data, error });
+  const failure = key => {
+    const f = window.__fail[key];
+    if (!f) return null;
+    delete window.__fail[key];
+    return { message: f.message || 'boom', code: f.code || 'XX000' };
+  };
+
+  function query(table) {
+    const state = { table, op: 'select', filters: [], payload: null, single: false, maybe: false, cols: '' };
+    const run = () => {
+      const key = `${state.op} ${table}`;
+      calls.push({ key, payload: state.payload, filters: state.filters });
+      const err = failure(key);
+      if (err) return result(null, err);
+      let rows = db[table] || [];
+      const match = r => state.filters.every(([op, col, val]) =>
+        op === 'eq' ? r[col] === val : op === 'neq' ? r[col] !== val : val.includes(r[col]));
+      if (state.op === 'insert') {
+        const row = { ...state.payload, created_at: new Date().toISOString() };
+        if (table === 'needs') {
+          Object.assign(row, needRow(100 + db.needs.length, row.title, row.category, row.goal, 0, row),
+            { owner_id: window.__session.user.id, requester_name: 'Kofi A.', verification_status: 'pending', verification_note: null });
+        }
+        if (['saved_needs', 'skipped_needs', 'copy_requests'].includes(table)
+          && rows.some(r => r.need_id === row.need_id)) {
+          return result(null, { message: 'duplicate key value', code: '23505' });
+        }
+        rows.push(row);
+        return result(state.single ? row : [row]);
+      }
+      if (state.op === 'delete') {
+        db[table] = rows.filter(r => !match(r));
+        return result(null);
+      }
+      let out = rows.filter(match).map(r => ({ ...r }));
+      if (table === 'contributions' && state.cols.includes('need:needs')) {
+        out = out.filter(c => c.donor_id === window.__session?.user.id)
+          .map(c => ({ ...c, need: db.needs.find(n => n.id === c.need_id) }));
+      }
+      if (state.single || state.maybe) return result(out[0] || null);
+      return result(out);
+    };
+    const builder = {
+      select(cols = '*') { state.cols = cols; if (state.op === 'insert') state.single = false; return builder; },
+      insert(payload) { state.op = 'insert'; state.payload = payload; return builder; },
+      delete() { state.op = 'delete'; return builder; },
+      eq(col, val) { state.filters.push(['eq', col, val]); return builder; },
+      neq(col, val) { state.filters.push(['neq', col, val]); return builder; },
+      in(col, vals) { state.filters.push(['in', col, vals]); return builder; },
+      order() { return builder; },
+      single() { state.single = true; return builder; },
+      maybeSingle() { state.maybe = true; return builder; },
+      then(resolve, reject) { return run().then(resolve, reject); },
+    };
+    return builder;
+  }
+
+  const client = {
+    from: query,
+    async rpc(name, args) {
+      calls.push({ key: `rpc ${name}`, payload: args });
+      const err = failure(`rpc ${name}`);
+      if (err) return { data: null, error: err };
+      if (name === 'recent_donations') {
+        return { data: db.contributions.map(c => ({ need_id: c.need_id, donor_name: c.donor_name, amount: c.amount, created_at: c.created_at })), error: null };
+      }
+      if (name === 'contribute') {
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        const left = Number(need.goal) - Number(need.amount_raised);
+        if (args.p_amount > left) return { data: null, error: { code: 'P0001', message: `This request only needs GH₵ ${left} more.` } };
+        need.amount_raised = String(Number(need.amount_raised) + args.p_amount);
+        need.donor_count += 1;
+        db.contributions.push({ need_id: need.id, donor_id: window.__session.user.id, donor_name: 'Kofi A.', amount: String(args.p_amount), created_at: new Date().toISOString() });
+        return { data: {}, error: null };
+      }
+      return { data: null, error: { message: 'unknown rpc' } };
+    },
+    auth: {
+      async getSession() { calls.push({ key: 'auth getSession' }); return { data: { session: window.__session }, error: null }; },
+      async signInWithPassword({ email, password }) {
+        calls.push({ key: 'auth signIn', payload: { email } });
+        if (password !== 'correct-horse') return { data: {}, error: { message: 'Invalid login credentials' } };
+        window.__session = { user };
+        return { data: { session: window.__session }, error: null };
+      },
+      async signUp({ email, options }) {
+        calls.push({ key: 'auth signUp', payload: { email, meta: options.data } });
+        return { data: { session: null, user: { id: 'new' } }, error: null };
+      },
+      async signOut() {
+        calls.push({ key: 'auth signOut' });
+        window.__session = null;
+        listeners.forEach(fn => fn('SIGNED_OUT', null));
+        return { error: null };
+      },
+      onAuthStateChange(fn) { listeners.push(fn); return { data: { subscription: { unsubscribe() {} } } }; },
+    },
+    storage: {
+      from(bucket) {
+        return {
+          async upload(path, file, opts) { calls.push({ key: `upload ${bucket}`, payload: { path, type: opts.contentType } }); return { data: { path }, error: failure(`upload ${bucket}`) }; },
+          async remove(paths) { calls.push({ key: `remove ${bucket}`, payload: paths }); return { data: null, error: null }; },
+          async createSignedUrl(path) { calls.push({ key: `sign ${bucket}`, payload: path }); return { data: { signedUrl: '#signed-' + path }, error: null }; },
+        };
+      },
+    },
+  };
+
+  /* Ignore the real library and config so the page uses this client */
+  Object.defineProperty(window, 'supabase', { configurable: true, get: () => ({ createClient: () => client }), set() {} });
+  Object.defineProperty(window, 'SWIPEHELP_CONFIG', { configurable: true, get: () => ({ supabaseUrl: 'https://test.supabase.co', supabaseAnonKey: 'anon' }), set() {} });
+})();

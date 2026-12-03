@@ -6,18 +6,48 @@
 /* ============================================================
    MODALS & LANDING PAGE HELPERS
    ============================================================ */
+let modalOpener = null;
+
 function openModal(modalId) {
-  closeModals();
   const m = document.getElementById(modalId);
-  if (m) {
-    m.classList.add('open');
-    const firstInput = m.querySelector('input:not([type="radio"])');
-    if (firstInput) setTimeout(() => firstInput.focus(), 150);
-  }
+  if (!m) return;
+  /* Remember what opened the first modal, so closing returns focus there */
+  if (!document.querySelector('.modal-overlay.open')) modalOpener = document.activeElement;
+  closeModals(false);
+  document.body.classList.add('modal-open');
+  m.classList.add('open');
+  const firstInput = m.querySelector('input:not([type="radio"])');
+  if (firstInput) setTimeout(() => firstInput.focus(), 150);
 }
 
-function closeModals() {
+function closeModals(restoreFocus = true) {
+  const wasOpen = !!document.querySelector('.modal-overlay.open');
   document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('open'));
+  document.body.classList.remove('modal-open');
+  if (restoreFocus === false) return;
+  if (wasOpen && modalOpener && document.contains(modalOpener)) modalOpener.focus();
+  modalOpener = null;
+}
+
+/* Keep Tab and Shift+Tab inside an open modal */
+function trapModalFocus(e) {
+  const box = document.querySelector('.modal-overlay.open .modal-box');
+  if (!box) return;
+  const items = [...box.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter(el => !el.disabled && el.getClientRects().length > 0);
+  if (!items.length) return;
+  const first = items[0];
+  const last  = items[items.length - 1];
+  if (!box.contains(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  } else if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
 }
 
 function selectRole(role) {
@@ -41,8 +71,8 @@ function initModals() {
   document.getElementById('switch-to-register')?.addEventListener('click', () => openModal('modal-register'));
 
   // Close buttons
-  document.getElementById('close-login')?.addEventListener('click', closeModals);
-  document.getElementById('close-register')?.addEventListener('click', closeModals);
+  document.getElementById('close-login')?.addEventListener('click', () => closeModals());
+  document.getElementById('close-register')?.addEventListener('click', () => closeModals());
 
   // Overlay backdrop click to close
   document.querySelectorAll('.modal-overlay').forEach(overlay => {
@@ -54,6 +84,12 @@ function initModals() {
   // ESC to close
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeModals();
+    if (e.key === 'Tab') trapModalFocus(e);
+  });
+
+  document.getElementById('forgot-password')?.addEventListener('click', (e) => {
+    e.preventDefault();
+    showToast('Password reset is not available yet.');
   });
 
   // Hero CTAs
@@ -110,14 +146,74 @@ function initModals() {
   // Avatar click allows logging out
   document.querySelectorAll('.avatar, .nav-avatar').forEach(av => {
     av.setAttribute('title', 'Click to log out');
-    av.addEventListener('click', () => {
-      if (confirm('Do you want to log out of SwipeHelp?')) {
-        AppState.user = null;
-        showToast('Logged out');
-        navigate('page-landing');
+    av.addEventListener('click', async () => {
+      if (!confirm('Do you want to log out of SwipeHelp?')) return;
+      try {
+        await Backend.signOut();
+      } catch (err) {
+        showToast(err.message, 'error');
+        return;
       }
+      leaveApp('Logged out');
     });
   });
+}
+
+/* Show a button as busy while a request is in flight */
+function setBusy(button, busy, busyLabel) {
+  if (!button) return;
+  if (busy) {
+    button.dataset.label = button.textContent;
+    button.textContent = busyLabel;
+    button.disabled = true;
+  } else {
+    button.textContent = button.dataset.label || button.textContent;
+    button.disabled = false;
+  }
+}
+
+/* Signed in: open the app and, with a backend, load the user's data */
+async function enterApp(user, page = 'page-discover') {
+  AppState.user = user;
+  updateAvatar();
+  const onEnter = page === 'page-post' ? initPostNeed : page === 'page-discover' ? renderDiscover : undefined;
+  navigate(page, { onEnter });
+  if (Backend.mode !== 'demo') await loadAppData();
+}
+
+async function loadAppData() {
+  AppState.loading = true;
+  AppState.loadError = '';
+  if (AppState.currentPage === 'page-discover') renderDiscover();
+  try {
+    const [needs, mine] = await Promise.all([Backend.loadNeeds(), Backend.loadMyState()]);
+    const copyRequested = new Set(mine.copyRequested);
+    needs.forEach(n => { n.accessRequested = copyRequested.has(n.id); });
+    Object.assign(AppState, {
+      needs,
+      saved:       mine.saved,
+      skipped:     new Set(mine.skipped),
+      contributed: new Set(mine.activity.map(a => a.needId)),
+      activityLog: mine.activity,
+      savedPassed: new Set(),
+      lastAction:  null,
+    });
+  } catch (err) {
+    AppState.loadError = err.message;
+  } finally {
+    AppState.loading = false;
+  }
+  if (window._updateSidebarImpact) window._updateSidebarImpact();
+  if (AppState.currentPage === 'page-discover') renderDiscover();
+  if (AppState.currentPage === 'page-activity') renderActivity();
+}
+
+function leaveApp(message) {
+  AppState.reset();
+  setFilter('all');
+  if (window._updateSidebarImpact) window._updateSidebarImpact();
+  navigate('page-landing');
+  if (message) showToast(message);
 }
 
 /* ============================================================
@@ -127,19 +223,25 @@ function initLogin() {
   const form = document.getElementById('login-form');
   if (!form) return;
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const email    = form.email.value.trim();
     const password = form.password.value;
     if (!email || !password) { showToast('Please fill in all fields.', 'error'); return; }
 
-    closeModals();
-    /* Simulate login */
-    AppState.user = { name: 'Kofi A.', email, role: 'donor', initials: 'KA' };
-    showToast('Welcome back! 👋', 'success');
-    setTimeout(() => {
-      navigate('page-discover', { onEnter: renderDiscover });
-    }, 400);
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Logging in…');
+    try {
+      const user = await Backend.signIn({ email, password });
+      closeModals(false);
+      form.reset();
+      showToast('Welcome back! 👋', 'success');
+      await enterApp(user);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusy(button, false);
+    }
   });
 
   /* Password toggle */
@@ -169,7 +271,7 @@ function initRegister() {
     });
   });
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const name  = form.fullname.value.trim();
     const email = form.email.value.trim();
@@ -177,18 +279,27 @@ function initRegister() {
     if (!name || !email || !pw) { showToast('Please fill in all fields.', 'error'); return; }
     if (pw.length < 8) { showToast('Password must be at least 8 characters.', 'error'); return; }
 
-    closeModals();
-    const role = form.role.value;
-    const ini  = name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
-    AppState.user = { name, email, role, initials: ini };
-    showToast('Account created! Welcome to SwipeHelp ✉️', 'success');
-    setTimeout(() => {
-      if (role === 'seeker') {
-        navigate('page-post', { onEnter: initPostNeed });
-      } else {
-        navigate('page-discover', { onEnter: renderDiscover });
+    const role   = form.role.value;
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Creating account…');
+    try {
+      const { user, needsConfirmation } = await Backend.signUp({ name, email, password: pw, role });
+      form.reset();
+      selectRole('seeker');
+      if (needsConfirmation) {
+        openModal('modal-login');
+        document.getElementById('login-email').value = email;
+        showToast('Account created. Check your email for a confirmation link, then log in.', 'success');
+        return;
       }
-    }, 500);
+      closeModals(false);
+      showToast('Account created! Welcome to SwipeHelp', 'success');
+      await enterApp(user, role === 'seeker' ? 'page-post' : 'page-discover');
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setBusy(button, false);
+    }
   });
 }
 
@@ -197,84 +308,285 @@ function initRegister() {
    ============================================================ */
 let swipeEngine = null;
 
+function isNeedExpired(deadlineStr) {
+  if (!deadlineStr || /open/i.test(deadlineStr)) return false;
+  const parsed = new Date(deadlineStr);
+  if (isNaN(parsed.getTime())) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  parsed.setHours(23, 59, 59, 999);
+  return parsed < today;
+}
+
+function findNeed(id) {
+  return AppState.needs.find(n => n.id === id) || null;
+}
+
+function roundMoney(n) {
+  return Math.round(n * 100) / 100;
+}
+
+function remainingFor(need) {
+  return Math.max(roundMoney(need.goal - need.amount), 0);
+}
+
+/* Why a request can't take money right now, or '' when it can */
+function contributeBlockedReason(need) {
+  if (!need) return 'This request is no longer available.';
+  if (isNeedExpired(need.deadline)) return 'This request has expired, so it can no longer take contributions.';
+  if (remainingFor(need) <= 0) return 'This request is already fully funded.';
+  return '';
+}
+
+function isSavedView() {
+  return AppState.activeFilter === 'saved';
+}
+
+/* Requests still to show in the feed: not skipped, saved or paid */
+function isOpenInFeed(need) {
+  return !AppState.skipped.has(need.id) && !AppState.saved.includes(need.id) && !AppState.contributed.has(need.id);
+}
+
+/* The cards for the current filter, in order; the first one is on screen */
+function discoverList() {
+  const filter = AppState.activeFilter;
+  if (filter === 'saved') {
+    return AppState.saved.map(findNeed)
+      .filter(n => n && !AppState.contributed.has(n.id) && !AppState.savedPassed.has(n.id));
+  }
+  return AppState.needs.filter(n => isOpenInFeed(n) && (filter === 'all' || n.category === filter));
+}
+
 function renderDiscover() {
   updateAvatar();
   const container = document.getElementById('swipe-container');
   const noCards   = document.getElementById('no-cards-state');
   if (!container) return;
 
-  /* Clear previous */
   container.innerHTML = '';
   noCards.classList.remove('show');
+  document.querySelector('.swipe-actions')?.classList.remove('is-hidden');
+  document.querySelector('.desktop-swipe-hint')?.classList.remove('is-hidden');
+  document.querySelector('.swipe-hint')?.classList.remove('is-hidden');
+  if (window._updateFilterCounts) window._updateFilterCounts();
+  renderUndoBar();
 
-  const remaining = AppState.needsQueue.slice(AppState.currentNeedIdx);
-  if (remaining.length === 0) {
-    showNoCrards();
+  if (AppState.loading || AppState.loadError) {
+    showNoCards();
     return;
   }
 
-  /* Update aside panel with top card */
-  if (window._updateAsidePanel) window._updateAsidePanel(remaining[0]);
+  const need = discoverList()[0];
+  if (!need) {
+    showNoCards();
+    return;
+  }
 
-  /* Render top 3 cards (stack illusion) */
-  const toRender = remaining.slice(0, 3);
-  toRender.reverse().forEach((need, i) => {
-    const isTop = i === toRender.length - 1;
-    container.appendChild(buildNeedCard(need, isTop));
-  });
+  if (window._updateAsidePanel) window._updateAsidePanel(need);
+  container.appendChild(buildNeedCard(need));
+  updateActionButtons(need);
 
-  /* Init swipe engine once */
   if (!swipeEngine) {
     swipeEngine = new SwipeEngine({
       cardSelector: '.need-card',
       threshold: 70,
+      canSwipe:     (direction, card) => direction !== 'right' || allowContribute(card),
       onSwipeRight: (card) => handleSwipeRight(card),
       onSwipeLeft:  (card) => handleSwipeLeft(card),
+      onSwipeUp:    (card) => handleSwipeUp(card),
     });
   }
 
-  /* Button actions */
-  document.getElementById('btn-pass')?.addEventListener('click', () => {
-    swipeEngine.triggerSwipe('left');
-  });
-  document.getElementById('btn-contribute')?.addEventListener('click', () => {
-    openPayPage();
+  /* Buttons behave exactly like swiping and the keyboard shortcuts */
+  document.getElementById('btn-pass').onclick       = () => swipeEngine.triggerSwipe('left');
+  document.getElementById('btn-save').onclick       = () => swipeEngine.triggerSwipe('up');
+  document.getElementById('btn-contribute').onclick = () => swipeEngine.triggerSwipe('right');
+}
+
+function allowContribute(card) {
+  const reason = contributeBlockedReason(findNeed(Number(card.dataset.id)));
+  if (reason) showToast(reason, 'error');
+  return !reason;
+}
+
+/* Contribute says why it can't be used; Save becomes Remove in the saved view */
+function updateActionButtons(need) {
+  const blocked    = contributeBlockedReason(need);
+  const contribute = document.getElementById('btn-contribute');
+  contribute.textContent = !blocked ? 'Contribute' : (isNeedExpired(need.deadline) ? 'Expired' : 'Fully funded');
+  contribute.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+  contribute.classList.toggle('is-blocked', !!blocked);
+
+  const saveLabel = isSavedView() ? 'Remove from saved' : 'Save for later';
+  document.querySelector('#btn-save span').textContent = saveLabel;
+  document.getElementById('btn-save').title = `${saveLabel} (Space key)`;
+  document.querySelectorAll('.save-action-label').forEach(el => { el.textContent = saveLabel; });
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function downloadProofSummary(need) {
+  const summaryText = [
+    'SwipeHelp — Verification Record',
+    '===============================',
+    `Request: ${need.title}`,
+    `Requester: ${need.name} (${need.location})`,
+    `Category: ${need.category}`,
+    `Goal: ${formatGHS(need.goal)} | Raised so far: ${formatGHS(need.amount)}`,
+    `Direct payout to: ${need.payoutTo || 'Verified institution'}`,
+    `Document on file: ${need.proof} (${need.proofType || 'File'})`,
+    `Verification status: ${need.verified ? 'Verified' : 'Pending review'}`,
+    `Reviewed by: ${need.verifiedBy || 'SwipeHelp Trust Team'}`,
+    `Review scope: ${need.verifiedHow || 'Private identity and documentation check'}`,
+    '',
+    need.verified
+      ? 'Privacy note: This record confirms the checks completed without exposing'
+      : 'Note: Verification is still in progress. This record shows its status without exposing',
+    'personal IDs or the original document. To ask for a redacted copy, use "Request',
+    'redacted copy" on the card. Requests are reviewed by the SwipeHelp Trust Team.',
+  ].join('\n');
+
+  const blob = new Blob([summaryText], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `swipehelp-verification-${need.id}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  showToast('Verification record downloaded (.txt)', 'success');
+}
+
+const STORY_PREVIEW_LENGTH = 160;
+
+/* Story text shown up front, and the rest revealed by the More button.
+   Requests may supply `storyMore`; otherwise long stories are split at a word. */
+function splitStory(need) {
+  const story = need.story || '';
+  if (need.storyMore) return { preview: story, rest: need.storyMore, cut: false };
+  if (story.length <= STORY_PREVIEW_LENGTH) return { preview: story, rest: '', cut: false };
+  const space = story.lastIndexOf(' ', STORY_PREVIEW_LENGTH);
+  const at = space > 0 ? space : STORY_PREVIEW_LENGTH;
+  return { preview: story.slice(0, at), rest: story.slice(at), cut: true };
+}
+
+function buildStory(need) {
+  const { preview, rest, cut } = splitStory(need);
+  if (!rest) return `<p class="story">${escapeHtml(preview)}</p>`;
+  const gap = cut ? '' : ' ';
+  return `<p class="story">${escapeHtml(preview)}${cut ? '<span class="story-ellipsis">…</span>' : ''}<span id="story-rest" hidden>${gap}${escapeHtml(rest)}</span> <button type="button" class="read-more-btn" aria-expanded="false" aria-controls="story-rest" aria-label="More about this need" data-no-swipe>More</button></p>`;
+}
+
+function initStoryToggle(card) {
+  const btn = card.querySelector('.read-more-btn');
+  btn?.addEventListener('click', () => {
+    const rest = card.querySelector('#story-rest');
+    const ellipsis = card.querySelector('.story-ellipsis');
+    const expanded = rest.hidden;
+    const label = expanded ? 'Less' : 'More';
+    rest.hidden = !expanded;
+    if (ellipsis) ellipsis.hidden = expanded;
+    btn.textContent = label;
+    btn.setAttribute('aria-expanded', expanded);
+    btn.setAttribute('aria-label', `${label} about this need`);
   });
 }
 
-function buildNeedCard(need, isTop) {
-  const pctVal = pct(need.amount, need.goal);
-  const rem    = need.goal - need.amount;
-  const bc     = categoryBadgeClass(need.category);
+function buildNeedCard(need) {
+  const bc        = categoryBadgeClass(need.category);
+  const proofName = (need.proof || 'Supporting document').replace(/\s+attached$/i, '');
+  const hasDoc    = proofName && !/^no document/i.test(proofName);
+  const expired   = isNeedExpired(need.deadline);
 
-  const div = document.createElement('div');
-  div.className = 'need-card';
-  div.dataset.id = need.id;
-  if (!isTop) {
-    div.style.position  = 'absolute';
-    div.style.top       = '0';
-    div.style.left      = '0';
-    div.style.right     = '0';
-    div.style.transform = 'scale(0.97) translateY(8px)';
-    div.style.zIndex    = '0';
-    div.style.pointerEvents = 'none';
+  const verifBadge = need.verified
+    ? '<span class="verif-pill">✔ Identity and need verified</span>'
+    : '<span class="verif-pill verif-pill-pending">⏳ Verification pending</span>';
+
+  const expiredBadge = expired
+    ? '<span class="verif-pill verif-pill-expired">⏰ Expired</span>'
+    : '';
+
+  const verifBy   = escapeHtml(need.verifiedBy || (need.verified ? 'SwipeHelp Trust Team' : 'Pending review'));
+  const verifHow  = escapeHtml(need.verifiedHow || (need.verified
+    ? 'Requester identity and institutional obligation were privately confirmed by our review team.'
+    : 'Documentation submitted; SwipeHelp Trust Team is completing a private review before payout.'));
+
+  let proofActionsHtml = '';
+  let proofExplainHtml = '';
+  if (need.proofUrl) {
+    proofActionsHtml = `
+      <a href="${need.proofUrl}" download="${escapeHtml(need.proofFileName || 'supporting-document')}" class="proof-action-btn" data-no-swipe>
+        Download document
+      </a>`;
+  } else if (need.proofPath && need.ownerId && need.ownerId === AppState.user?.id) {
+    proofActionsHtml = `
+      <button type="button" class="proof-action-btn" data-action="download-own" data-no-swipe>
+        Download document
+      </button>`;
+    proofExplainHtml = '<div class="proof-action-note">Only you and the Trust Team can open this document.</div>';
+  } else if (hasDoc) {
+    proofActionsHtml = `
+      <button type="button" class="proof-action-btn" data-action="download-summary" data-no-swipe>
+        Download verification record (.txt)
+      </button>
+      <button type="button" class="proof-action-btn proof-action-secondary ${need.accessRequested ? 'requested' : ''}" data-action="request-access" data-no-swipe aria-disabled="${need.accessRequested ? 'true' : 'false'}">
+        ${need.accessRequested ? 'Copy requested ✓' : 'Request redacted copy'}
+      </button>`;
+    proofExplainHtml = `
+      <details class="proof-help">
+        <summary>What will I receive?</summary>
+        <div class="proof-action-note">
+          <p><strong>Verification record:</strong> a text file listing this request's verification status and checks. It does not include the document.</p>
+          <p><strong>Redacted copy:</strong> the Trust Team reviews your request and emails the document, with personal details removed, if approved.</p>
+        </div>
+      </details>`;
   }
 
+  const deadlineText = need.deadline
+    ? (expired ? ` · Expired (${escapeHtml(need.deadline)})` : ` · Needed by ${escapeHtml(need.deadline)}`)
+    : '';
+
+  const div = document.createElement('article');
+  div.className = 'need-card';
+  div.setAttribute('aria-labelledby', 'need-card-title');
+  div.dataset.id = need.id;
+
   div.innerHTML = `
-    <div class="stamp stamp-yes">HELP ♥</div>
-    <div class="stamp stamp-no">SKIP</div>
+    <div class="stamp stamp-yes" aria-hidden="true">HELP ♥</div>
+    <div class="stamp stamp-no" aria-hidden="true">SKIP</div>
+    <div class="stamp stamp-save" aria-hidden="true">SAVED</div>
     <div class="card-header">
       <div class="tag-row">
-        <span class="badge ${bc}">${need.category}</span>
-        ${need.verified ? '<span class="verif-pill">✔ Verified</span>' : ''}
+        <span class="badge ${bc}">${escapeHtml(need.category)}</span>
+        ${verifBadge}
+        ${expiredBadge}
       </div>
-      <h3>${need.title}</h3>
-      <p class="meta">${need.name} · ${need.location}</p>
-      <p class="story">${need.story}</p>
+      <div class="verif-explainer ${need.verified ? '' : 'is-pending'}">
+        <strong>${verifBy}:</strong> ${verifHow}
+      </div>
+      <h3 id="need-card-title">${escapeHtml(need.title)}</h3>
+      <p class="meta">${escapeHtml(need.name)} · ${escapeHtml(need.location)}${deadlineText}</p>
+      ${buildStory(need)}
     </div>
     <div class="proof-row">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-      ${need.proof}
+      <div class="proof-top">
+        <div class="proof-info">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2-2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <div class="proof-text">
+            <strong>${escapeHtml(proofName)}</strong>
+            <span>${hasDoc ? (need.proofUrl || need.ownerId === AppState.user?.id ? 'File ready to download' : `${escapeHtml(need.proofType || 'PDF')} · Preview hidden for privacy`) : 'No document uploaded yet'}</span>
+          </div>
+        </div>
+        ${proofActionsHtml ? `<div class="proof-actions">${proofActionsHtml}</div>` : ''}
+      </div>
+      ${proofExplainHtml}
     </div>
     <div class="amount-row">
       <span class="amount-big">${formatGHS(need.amount)}</span>
@@ -283,114 +595,315 @@ function buildNeedCard(need, isTop) {
     ${buildProgressBar(need.amount, need.goal)}
     ${buildStatsRow(need.amount, need.goal, need.donors)}
   `;
+
+  initStoryToggle(div);
+
+  div.querySelector('[data-action="download-own"]')?.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    try {
+      window.location.href = await Backend.proofDownloadUrl(need.proofPath, need.proofFileName);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  div.querySelector('[data-action="download-summary"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    downloadProofSummary(need);
+  });
+
+  const reqBtn = div.querySelector('[data-action="request-access"]');
+  reqBtn?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (need.accessRequested) return;
+    need.accessRequested = true;
+    reqBtn.textContent = 'Copy requested ✓';
+    reqBtn.classList.add('requested');
+    reqBtn.setAttribute('aria-disabled', 'true'); /* keeps keyboard focus, unlike disabled */
+    persist(Backend.requestCopy(need.id), () => { need.accessRequested = false; });
+    showToast('Request sent to SwipeHelp Trust Team. They will email a redacted copy if approved.', 'success');
+  });
+
   return div;
 }
 
+/* Save a change in the background. If it fails, undo it on screen and say so. */
+function persist(promise, revert) {
+  promise.catch(err => {
+    revert();
+    renderDiscover();
+    showToast(err.message, 'error');
+  });
+}
+
+function needFromCard(card) {
+  return findNeed(Number(card.dataset.id));
+}
+
 function handleSwipeRight(card) {
-  const id   = parseInt(card.dataset.id);
-  const need = AppState.needsQueue.find(n => n.id === id);
-  AppState.nextNeed();
-  showToast(`💚 Saved: ${need?.title}`, 'success');
-  if (need) AppState.savedNeeds.push(need);
-  refreshDiscoverAfterSwipe();
-  if (window._updateSidebarImpact) window._updateSidebarImpact();
+  const need = needFromCard(card);
+  /* Nothing is recorded until payment succeeds, so Back shows this request again */
+  renderDiscover();
   openPayPage(need);
 }
 
 function handleSwipeLeft(card) {
-  const id   = parseInt(card.dataset.id);
-  const need = AppState.needsQueue.find(n => n.id === id);
-  AppState.nextNeed();
-  showToast(`Skipped – ${need?.title}`);
-  refreshDiscoverAfterSwipe();
-  /* Update aside with the new top card */
-  const nextNeed = AppState.currentNeed;
-  if (nextNeed && window._updateAsidePanel) window._updateAsidePanel(nextNeed);
+  const need = needFromCard(card);
+  if (!need) return;
+  const inSaved = isSavedView();
+  (inSaved ? AppState.savedPassed : AppState.skipped).add(need.id);
+  AppState.lastAction = { type: 'skip', id: need.id, inSaved };
+  if (!inSaved) persist(Backend.setSkipped(need.id, true), () => AppState.skipped.delete(need.id));
+  showToast(`Skipped – ${need.title}`);
+  renderDiscover();
 }
 
-function refreshDiscoverAfterSwipe() {
-  /* Promote next card */
-  const remaining = document.querySelectorAll('.swipe-wrapper .need-card:not([style*="display: none"])');
-  if (remaining.length > 0) {
-    const next = remaining[remaining.length - 1];
-    next.style.position     = '';
-    next.style.transform    = '';
-    next.style.zIndex       = '';
-    next.style.pointerEvents = '';
-  } else if (AppState.currentNeedIdx >= AppState.needsQueue.length) {
-    showNoCrards();
+function handleSwipeUp(card) {
+  const need = needFromCard(card);
+  if (!need) return;
+  if (isSavedView()) {
+    const index = AppState.saved.indexOf(need.id);
+    AppState.saved.splice(index, 1);
+    AppState.lastAction = { type: 'unsave', id: need.id, index };
+    persist(Backend.setSaved(need.id, false), () => AppState.saved.splice(index, 0, need.id));
+    showToast(`Removed from saved – ${need.title}`);
+  } else {
+    AppState.saved.push(need.id);
+    AppState.lastAction = { type: 'save', id: need.id };
+    persist(Backend.setSaved(need.id, true), () => { AppState.saved = AppState.saved.filter(id => id !== need.id); });
+    showToast(`Saved for later – ${need.title}`, 'success');
   }
+  renderDiscover();
 }
 
-function showNoCrards() {
+function undoLastAction() {
+  const action = AppState.lastAction;
+  if (!action) return;
+  if (action.type === 'skip') {
+    (action.inSaved ? AppState.savedPassed : AppState.skipped).delete(action.id);
+    if (!action.inSaved) persist(Backend.setSkipped(action.id, false), () => AppState.skipped.add(action.id));
+  } else if (action.type === 'save') {
+    AppState.saved = AppState.saved.filter(id => id !== action.id);
+    persist(Backend.setSaved(action.id, false), () => AppState.saved.push(action.id));
+  } else if (action.type === 'unsave') {
+    AppState.saved.splice(action.index, 0, action.id);
+    persist(Backend.setSaved(action.id, true), () => { AppState.saved = AppState.saved.filter(id => id !== action.id); });
+  }
+  AppState.lastAction = null;
+  const hadFocus = document.activeElement?.id === 'btn-undo';
+  renderDiscover();
+  if (hadFocus) document.getElementById('btn-pass')?.focus();
+  showToast('Undone');
+}
+
+function renderUndoBar() {
+  const bar    = document.getElementById('undo-bar');
+  const action = AppState.lastAction;
+  const need   = action && findNeed(action.id);
+  if (!bar) return;
+  bar.hidden = !need;
+  if (!need) return;
+  const verb = { skip: 'Skipped', save: 'Saved', unsave: 'Removed from saved' }[action.type];
+  bar.querySelector('.undo-text').textContent = `${verb}: ${need.title}`;
+}
+
+/* Bring back skipped requests for the current filter */
+function showSkippedAgain() {
+  const filter = AppState.activeFilter;
+  const ids = AppState.needs
+    .filter(n => AppState.skipped.has(n.id) && (filter === 'all' || n.category === filter))
+    .map(n => n.id);
+  ids.forEach(id => AppState.skipped.delete(id));
+  persist(Backend.clearSkipped(ids), () => ids.forEach(id => AppState.skipped.add(id)));
+  AppState.lastAction = null;
+  renderDiscover();
+  document.getElementById('btn-pass')?.focus();
+}
+
+function showNoCards() {
   const noCards   = document.getElementById('no-cards-state');
   const container = document.getElementById('swipe-container');
+  const filter    = AppState.activeFilter;
+  const saved     = isSavedView();
+  const hasSkipped = !saved && !AppState.loading && AppState.needs.some(n =>
+    AppState.skipped.has(n.id) && (filter === 'all' || n.category === filter));
+
   if (container) container.innerHTML = '';
-  if (noCards)   noCards.classList.add('show');
+  if (noCards) {
+    const h3 = noCards.querySelector('h3');
+    const p  = noCards.querySelector('p');
+    document.getElementById('btn-retry').hidden = !AppState.loadError;
+    noCards.querySelector('[data-nav="page-post"]').hidden = AppState.loading || !!AppState.loadError;
+    if (AppState.loading) {
+      h3.textContent = 'Loading requests…';
+      p.textContent  = '';
+    } else if (AppState.loadError) {
+      h3.textContent = "Couldn't load requests";
+      p.textContent  = AppState.loadError;
+    } else if (saved) {
+      h3.textContent = 'No saved requests right now';
+      p.textContent  = 'Press Space or tap Save for later on any request to bookmark it here.';
+    } else {
+      h3.textContent = filter === 'all' ? "You've seen everything!" : `No more ${filter} requests`;
+      p.textContent  = hasSkipped
+        ? 'You can look at the requests you skipped again, or post your own need.'
+        : 'Come back later, or post your own need.';
+    }
+    document.getElementById('btn-show-skipped').hidden = !hasSkipped;
+    /* The action buttons are about to hide; don't strand keyboard focus on them */
+    const hadFocus = document.activeElement?.closest('.swipe-actions');
+    noCards.classList.add('show');
+    if (hadFocus) h3.focus();
+  }
+  document.querySelector('.swipe-actions')?.classList.add('is-hidden');
+  document.querySelector('.desktop-swipe-hint')?.classList.add('is-hidden');
+  document.querySelector('.swipe-hint')?.classList.add('is-hidden');
+  const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setT('aside-payout-to', '—');
+  setT('aside-deadline', '—');
+  setT('aside-donor-summary', saved ? 'No saved request selected' : 'All current needs reviewed');
+  const donorsBox = document.getElementById('aside-recent-donors');
+  if (donorsBox) donorsBox.innerHTML = '';
+  if (window._updateOtherDonations) window._updateOtherDonations(null);
 }
 
 /* ============================================================
    PAY – Chip In
    ============================================================ */
-let selectedAmount  = 50;
-let selectedMethod  = 'momo';
-let currentPayNeed  = null;
+let selectedAmount    = null;
+let selectedMethod    = 'momo';
+let currentPayNeed    = null;
+let paymentInProgress = false;
 
 function openPayPage(need) {
-  if (!need) {
-    need = AppState.needsQueue[AppState.currentNeedIdx - 1]
-        || AppState.needsQueue[AppState.currentNeedIdx]
-        || AppState.needsQueue[0];
-  }
+  if (!need) return;
   currentPayNeed = need;
   navigate('page-pay', { onEnter: () => renderPayPage(need) });
 }
 
 function renderPayPage(need) {
   if (!need) return;
-  const pctVal = pct(need.amount, need.goal);
-  const rem    = need.goal - need.amount;
+  const pctVal    = pct(need.amount, need.goal);
+  const remaining = remainingFor(need);
 
   /* Mini card */
   document.getElementById('pay-mini-title').textContent  = need.title;
   document.getElementById('pay-mini-meta').textContent   = `${need.name} · ${need.location}`;
   document.getElementById('pay-mini-pct').textContent    = `${pctVal}% complete`;
   document.getElementById('pay-mini-donors').textContent = `${need.donors} donors`;
-  document.getElementById('pay-mini-rem').textContent    = `${formatGHS(rem)} to go`;
+  document.getElementById('pay-mini-rem').textContent    = `${formatGHS(remaining)} to go`;
   const bar = document.getElementById('pay-progress-bar');
-  if (bar) bar.style.width = pctVal + '%';
+  if (bar) {
+    bar.style.width = pctVal + '%';
+    bar.setAttribute('aria-valuenow', pctVal);
+    bar.setAttribute('aria-valuetext', `${pctVal}% funded; ${formatGHS(need.amount)} raised of ${formatGHS(need.goal)} goal`);
+  }
 
-  /* Reset to default selection */
-  selectedAmount = 50;
+  /* Amounts larger than what's still needed can't be chosen */
+  const chips = [...document.querySelectorAll('.amount-chip')];
+  chips.forEach(chip => { chip.disabled = Number(chip.dataset.amount) > remaining; });
+  const allowed = chips.map(c => Number(c.dataset.amount)).filter(v => v <= remaining);
+  selectedAmount = allowed.includes(50) ? 50 : (allowed.length ? allowed[allowed.length - 1] : null);
+
+  const custom = document.getElementById('custom-amount');
+  custom.value = '';
+  custom.max = remaining;
+  setAmountError('');
+  document.getElementById('amount-hint').textContent = `This request needs ${formatGHS(remaining)} more.`;
+  document.querySelectorAll('#page-pay .form-control').forEach(el => el.removeAttribute('aria-invalid'));
+
+  paymentInProgress = false;
+  const btn = document.getElementById('pay-submit-btn');
+  btn.disabled = false;
+  btn.onclick = submitContribution;
   updateAmountSelection();
   updateImpactBanner();
-
-  /* Submit */
-  document.getElementById('pay-submit-btn').onclick = submitContribution;
 }
 
 function updateAmountSelection() {
   document.querySelectorAll('.amount-chip').forEach(chip => {
-    const val = parseInt(chip.dataset.amount);
-    chip.classList.toggle('selected', val === selectedAmount);
+    const selected = Number(chip.dataset.amount) === selectedAmount;
+    chip.classList.toggle('selected', selected);
+    chip.setAttribute('aria-pressed', selected);
   });
   const btn = document.getElementById('pay-submit-btn');
-  if (btn) btn.textContent = `Contribute ${formatGHS(selectedAmount)}`;
+  if (btn && !paymentInProgress) btn.textContent = selectedAmount ? `Contribute ${formatGHS(selectedAmount)}` : 'Choose an amount';
 }
 
 function updateImpactBanner() {
-  if (!currentPayNeed) return;
-  const newPct = Math.min(Math.round(((currentPayNeed.amount + selectedAmount) / currentPayNeed.goal) * 100), 100);
   const banner = document.getElementById('impact-banner');
-  if (banner) banner.textContent = `With your ${formatGHS(selectedAmount)}, this need reaches ${newPct}%.`;
+  if (!currentPayNeed || !banner) return;
+  if (!selectedAmount) {
+    banner.textContent = 'Choose an amount to see your impact.';
+    return;
+  }
+  const newPct = pct(currentPayNeed.amount + selectedAmount, currentPayNeed.goal);
+  banner.textContent = newPct >= 100
+    ? `With your ${formatGHS(selectedAmount)}, this need is fully funded.`
+    : `With your ${formatGHS(selectedAmount)}, this need reaches ${newPct}%.`;
+}
+
+function setAmountError(message) {
+  const el     = document.getElementById('amount-error');
+  const custom = document.getElementById('custom-amount');
+  if (el) {
+    el.textContent = message;
+    el.hidden = !message;
+  }
+  /* The error replaces the "needs GH₵ X more" hint rather than repeating it */
+  const hint = document.getElementById('amount-hint');
+  if (hint) hint.hidden = !!message;
+  if (message) custom?.setAttribute('aria-invalid', 'true');
+  else custom?.removeAttribute('aria-invalid');
+}
+
+/* A cedi amount: positive, with at most 2 decimal places. null if not valid. */
+function parseAmount(text) {
+  const t = String(text).trim();
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const value = Number(t);
+  return value > 0 ? value : null;
+}
+
+function luhnValid(digits) {
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
+/* [field id, message] for the first payment detail that's wrong, or null */
+function paymentDetailsError() {
+  const value = id => (document.getElementById(id)?.value || '').trim();
+  if (selectedMethod === 'momo') {
+    if (!/^0\d{9}$/.test(value('momo-number').replace(/[\s-]/g, ''))) {
+      return ['momo-number', 'Enter your 10-digit mobile money number, like 024 000 0000.'];
+    }
+    return null;
+  }
+  const number = value('card-number').replace(/[\s-]/g, '');
+  if (!/^\d{13,19}$/.test(number) || !luhnValid(number)) return ['card-number', 'Check your card number.'];
+  const expiry = /^(\d{2})\s*\/\s*(\d{2})$/.exec(value('card-expiry'));
+  if (!expiry || Number(expiry[1]) < 1 || Number(expiry[1]) > 12) return ['card-expiry', 'Enter the expiry date as MM/YY.'];
+  /* A card is valid until the end of its expiry month */
+  if (new Date(2000 + Number(expiry[2]), Number(expiry[1]), 1) <= new Date()) return ['card-expiry', 'This card has expired.'];
+  if (!/^\d{3,4}$/.test(value('card-cvv'))) return ['card-cvv', 'Enter the 3- or 4-digit security code.'];
+  return null;
 }
 
 function initPayPage() {
   /* Amount chips */
   document.querySelectorAll('.amount-chip').forEach(chip => {
     chip.addEventListener('click', () => {
-      selectedAmount = parseInt(chip.dataset.amount);
+      selectedAmount = Number(chip.dataset.amount);
       document.getElementById('custom-amount').value = '';
+      setAmountError('');
       updateAmountSelection();
       updateImpactBanner();
     });
@@ -398,14 +911,22 @@ function initPayPage() {
 
   /* Custom amount */
   document.getElementById('custom-amount')?.addEventListener('input', (e) => {
-    const val = parseInt(e.target.value);
-    if (!isNaN(val) && val > 0) {
-      selectedAmount = val;
-      document.querySelectorAll('.amount-chip').forEach(c => c.classList.remove('selected'));
-      updateImpactBanner();
-      const btn = document.getElementById('pay-submit-btn');
-      if (btn) btn.textContent = `Contribute ${formatGHS(selectedAmount)}`;
+    const text = e.target.value;
+    const remaining = currentPayNeed ? remainingFor(currentPayNeed) : 0;
+    const value = parseAmount(text);
+    selectedAmount = null;
+    if (!text.trim()) {
+      setAmountError('');
+    } else if (value === null) {
+      setAmountError('Enter an amount in cedis, like 25 or 25.50.');
+    } else if (value > remaining) {
+      setAmountError(`This request only needs ${formatGHS(remaining)} more.`);
+    } else {
+      selectedAmount = value;
+      setAmountError('');
     }
+    updateAmountSelection();
+    updateImpactBanner();
   });
 
   /* Payment method */
@@ -424,30 +945,59 @@ function initPayPage() {
   });
 }
 
-function submitContribution() {
+async function submitContribution() {
   const need = currentPayNeed;
-  if (!need) return;
+  if (!need || paymentInProgress) return;
 
-  if (selectedMethod === 'momo') {
-    const momoNum = document.getElementById('momo-number')?.value.trim();
-    if (!momoNum) { showToast('Please enter your mobile money number.', 'error'); return; }
+  const blocked = contributeBlockedReason(need);
+  if (blocked) { showToast(blocked, 'error'); return; }
+  if (!selectedAmount || selectedAmount > remainingFor(need)) {
+    showToast('Choose or enter an amount first.', 'error');
+    document.getElementById('custom-amount')?.focus();
+    return;
   }
 
-  /* Simulate success */
-  AppState.addToActivity({
-    type: 'donation',
-    title: need.title,
-    name:  need.name,
-    amount: selectedAmount,
-  });
+  document.querySelectorAll('#page-pay .form-control').forEach(el => el.removeAttribute('aria-invalid'));
+  const problem = paymentDetailsError();
+  if (problem) {
+    const field = document.getElementById(problem[0]);
+    field?.setAttribute('aria-invalid', 'true');
+    field?.focus();
+    showToast(problem[1], 'error');
+    return;
+  }
 
-  /* Update mock state */
-  need.amount  = Math.min(need.amount + selectedAmount, need.goal);
-  need.donors += 1;
+  /* Block a second click while this payment is going through */
+  paymentInProgress = true;
+  const btn = document.getElementById('pay-submit-btn');
+  btn.disabled = true;
+  btn.textContent = 'Processing…';
+
+  const amount = selectedAmount;
+  let totals;
+  try {
+    totals = await Backend.contribute(need.id, amount, selectedMethod);
+  } catch (err) {
+    paymentInProgress = false;
+    btn.disabled = false;
+    updateAmountSelection();
+    showToast(err.message, 'error');
+    return;
+  }
+
+  AppState.addToActivity({ type: 'donation', needId: need.id, title: need.title, name: need.name, amount });
+  need.amount = totals ? totals.amount : roundMoney(need.amount + amount);
+  need.donors = totals ? totals.donors : need.donors + 1;
+  need.recentDonors = [
+    { name: AppState.user?.name || 'You', amount, at: Date.now() },
+    ...(need.recentDonors || []),
+  ];
+  AppState.contributed.add(need.id);
+  if (AppState.lastAction?.id === need.id) AppState.lastAction = null;
 
   if (window._updateSidebarImpact) window._updateSidebarImpact();
 
-  showToast(`💚 GH₵ ${selectedAmount} contributed! Thank you.`, 'success');
+  showToast(`💚 ${formatGHS(amount)} contributed! Thank you.`, 'success');
   setTimeout(() => {
     navigate('page-activity', { onEnter: renderActivity });
   }, 500);
@@ -458,7 +1008,8 @@ function submitContribution() {
    ============================================================ */
 function initPostNeed() {
   const form = document.getElementById('post-form');
-  if (!form) return;
+  if (!form || form.dataset.bound === 'true') return;
+  form.dataset.bound = 'true';
 
   /* File upload */
   const uploadZone  = document.getElementById('upload-zone');
@@ -467,6 +1018,12 @@ function initPostNeed() {
   const fileName    = document.getElementById('file-name');
 
   uploadZone?.addEventListener('click', () => fileInput?.click());
+  uploadZone?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      fileInput?.click();
+    }
+  });
   fileInput?.addEventListener('change', () => {
     const f = fileInput.files[0];
     if (f) {
@@ -480,7 +1037,7 @@ function initPostNeed() {
     filePreview.classList.remove('show');
   });
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const title    = form.need_title.value.trim();
     const category = form.category.value;
@@ -490,21 +1047,22 @@ function initPostNeed() {
     if (!title || !amount || !story) { showToast('Please fill in all required fields.', 'error'); return; }
     if (amount < 1) { showToast('Amount must be at least GH₵ 1.', 'error'); return; }
 
-    const newNeed = {
-      id:       Date.now(),
-      title,
-      name:     AppState.user?.name?.split(' ')[0] + ' ' + (AppState.user?.name?.split(' ')[1]?.[0] || '') + '.',
-      location: 'Ghana',
-      category,
-      story,
-      amount:   0,
-      goal:     amount,
-      donors:   0,
-      proof:    fileInput?.files[0]?.name ? fileInput.files[0].name + ' attached' : 'No document attached',
-      verified: false,
-    };
+    const uploadedFile = fileInput?.files[0] || null;
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Posting…');
+    let newNeed;
+    try {
+      newNeed = await Backend.postNeed({ title, category, goal: amount, story, file: uploadedFile }, AppState.user);
+    } catch (err) {
+      showToast(err.message, 'error');
+      return;
+    } finally {
+      setBusy(button, false);
+    }
 
-    AppState.needsQueue.unshift(newNeed);
+    AppState.needs.unshift(newNeed);
+    setFilter('all');
+    if (window._updateFilterCounts) window._updateFilterCounts();
     form.reset();
     filePreview.classList.remove('show');
 
@@ -516,27 +1074,32 @@ function initPostNeed() {
 /* ============================================================
    ACTIVITY
    ============================================================ */
+function donationStats() {
+  const donations = AppState.activityLog.filter(e => e.type === 'donation');
+  return {
+    total:  roundMoney(donations.reduce((s, e) => s + e.amount, 0)),
+    /* People helped, not payments: two gifts to one request count once */
+    helped: new Set(donations.map(e => e.needId)).size,
+  };
+}
+
 function renderActivity() {
   updateAvatar();
   const list = document.getElementById('activity-list');
   const stats = document.getElementById('activity-stats');
   if (!list) return;
 
-  const totalDonated = AppState.activityLog
-    .filter(e => e.type === 'donation')
-    .reduce((s, e) => s + e.amount, 0);
-  const totalCount = AppState.activityLog.filter(e => e.type === 'donation').length;
+  const { total, helped } = donationStats();
 
-  /* Stats */
   if (stats) {
     stats.innerHTML = `
       <div class="stat-card">
         <div class="stat-label">Total given</div>
-        <div class="stat-value">${formatGHS(totalDonated)}</div>
+        <div class="stat-value">${formatGHS(total)}</div>
       </div>
       <div class="stat-card">
         <div class="stat-label">Lives helped</div>
-        <div class="stat-value">${totalCount}</div>
+        <div class="stat-value">${helped}</div>
       </div>
     `;
   }
@@ -553,10 +1116,10 @@ function renderActivity() {
 
   list.innerHTML = AppState.activityLog.map(entry => `
     <div class="activity-item">
-      <div class="activity-icon">💚</div>
+      <div class="activity-icon" aria-hidden="true">💚</div>
       <div class="activity-info">
-        <div class="act-title">${entry.title}</div>
-        <div class="act-sub">${entry.name} · ${entry.ts ? entry.ts.toLocaleDateString() : 'Today'}</div>
+        <div class="act-title">${escapeHtml(entry.title)}</div>
+        <div class="act-sub">${escapeHtml(entry.name)} · ${entry.ts ? entry.ts.toLocaleDateString() : 'Today'}</div>
       </div>
       <span class="activity-amt">${formatGHS(entry.amount)}</span>
     </div>
@@ -567,7 +1130,7 @@ function renderActivity() {
    AVATAR
    ============================================================ */
 function updateAvatar() {
-  document.querySelectorAll('.avatar').forEach(el => {
+  document.querySelectorAll('.avatar, .nav-avatar').forEach(el => {
     el.textContent = AppState.user?.initials || 'U';
   });
 }
@@ -575,33 +1138,40 @@ function updateAvatar() {
 /* ============================================================
    CATEGORY FILTER CHIPS
    ============================================================ */
+function setFilter(filter) {
+  AppState.activeFilter = filter;
+  if (filter === 'saved') AppState.savedPassed.clear();
+  document.querySelectorAll('[data-filter]').forEach(c => {
+    const selected = c.dataset.filter === filter;
+    c.classList.toggle('active', selected);
+    c.setAttribute('aria-pressed', selected);
+  });
+}
+
 function initChipFilters() {
   document.querySelectorAll('[data-filter]').forEach(chip => {
     chip.addEventListener('click', () => {
-      document.querySelectorAll('[data-filter]').forEach(c => c.classList.remove('active'));
-      chip.classList.add('active');
-      const filter = chip.dataset.filter;
-
-      if (filter === 'all') {
-        AppState.currentNeedIdx = 0;
-      } else {
-        /* Reorder: matching category first */
-        const matching    = AppState.needsQueue.filter(n => n.category === filter);
-        const nonMatching = AppState.needsQueue.filter(n => n.category !== filter);
-        AppState.needsQueue    = [...matching, ...nonMatching];
-        AppState.currentNeedIdx = 0;
-      }
+      setFilter(chip.dataset.filter);
       renderDiscover();
     });
   });
+  document.getElementById('btn-undo')?.addEventListener('click', undoLastAction);
+  document.getElementById('btn-show-skipped')?.addEventListener('click', showSkippedAgain);
 }
 
 /* ============================================================
    BOOT
    ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
-  /* Start on Landing Page */
+  /* Start on the landing page; go straight to the app if already signed in */
   navigate('page-landing');
+  Backend.init()
+    .then(user => { if (user) enterApp(user); })
+    .catch(err => showToast(err.message, 'error'));
+  Backend.onSignedOut(() => {
+    if (AppState.user) leaveApp('You have been logged out.');
+  });
+  document.getElementById('btn-retry')?.addEventListener('click', loadAppData);
 
   /* Init auth forms and modal dialog triggers */
   initLogin();
@@ -632,7 +1202,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   /* All nav links — mobile bottom nav + desktop top nav + sidebar buttons */
   document.querySelectorAll('[data-nav]').forEach(link => {
-    link.addEventListener('click', () => {
+    link.addEventListener('click', (e) => {
+      e.preventDefault();
       const target = link.dataset.nav;
       if (target === 'page-discover') navigate(target, { onEnter: renderDiscover });
       else if (target === 'page-post')     navigate(target, { onEnter: initPostNeed });
@@ -647,8 +1218,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const originalNavigate = window._navigateOrig || navigate;
   function updateDesktopNav(pageId) {
     document.querySelectorAll('.desktop-nav .nav-links a').forEach(a => {
-      a.classList.remove('active');
-      if (a.dataset.nav === pageId) a.classList.add('active');
+      const current = a.dataset.nav === pageId;
+      a.classList.toggle('active', current);
+      if (current) a.setAttribute('aria-current', 'page');
+      else a.removeAttribute('aria-current');
     });
   }
   /* Patch navigate to also update desktop nav */
@@ -661,35 +1234,110 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ---- Keyboard shortcuts (desktop) ---- */
   document.addEventListener('keydown', (e) => {
     if (AppState.currentPage !== 'page-discover') return;
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
-    if (e.key === 'ArrowLeft')  swipeEngine?.triggerSwipe('left');
-    if (e.key === 'ArrowRight') swipeEngine?.triggerSwipe('right');
-    if (e.key === ' ') { e.preventDefault(); swipeEngine?.triggerSwipe('right'); }
+    /* Leave browser shortcuts (e.g. Alt+←) and held-down keys alone */
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
+    if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    /* Space activates a focused control; arrow keys still work from buttons and links */
+    if (e.key === ' ' && e.target.closest('button, a, summary')) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      swipeEngine?.triggerSwipe('left');
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      swipeEngine?.triggerSwipe('right');
+    } else if (e.code === 'Space' || e.key === ' ') {
+      e.preventDefault();
+      swipeEngine?.triggerSwipe('up');
+    }
   });
 
-  /* ---- Aside panel: live preview update ---- */
+  /* ---- Aside panel: donor & payout details (no duplicate card) ---- */
   window._updateAsidePanel = function(need) {
     if (!need) return;
-    const bc = categoryBadgeClass(need.category);
-    const badgeRow = document.getElementById('aside-badge-row');
-    if (badgeRow) badgeRow.innerHTML = `<span class="badge ${bc}">${need.category}</span>${need.verified ? '<span class="verif-pill">✔ Verified</span>' : ''}`;
+    window._updateOtherDonations(need);
     const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    setT('aside-title', need.title);
-    setT('aside-meta', `${need.name} · ${need.location}`);
-    setT('aside-story', need.story);
-    setT('aside-amount', formatGHS(need.amount));
-    setT('aside-goal', ` of ${formatGHS(need.goal)} goal`);
-    const bar = document.getElementById('aside-progress');
-    if (bar) bar.style.width = pct(need.amount, need.goal) + '%';
+    setT('aside-payout-to', need.payoutTo || 'Verified institution (paid directly)');
+    const expired = isNeedExpired(need.deadline);
+    const deadlineLabel = need.deadline
+      ? (expired ? `Expired (${need.deadline})` : need.deadline)
+      : 'Open until funded';
+    setT('aside-deadline', deadlineLabel);
+
+    const avg = need.donors > 0 ? Math.round(need.amount / need.donors) : 0;
+    const donorSummary = need.donors > 0
+      ? `${need.donors} ${need.donors === 1 ? 'donor' : 'donors'} · avg ${formatGHS(avg)}`
+      : 'Be the first donor';
+    setT('aside-donor-summary', donorSummary);
+
+    const donorsBox = document.getElementById('aside-recent-donors');
+    if (donorsBox) {
+      const donors = need.recentDonors || [];
+      if (donors.length === 0) {
+        donorsBox.innerHTML = '<div class="aside-supporters-empty">No contributions yet for this request.</div>';
+      } else {
+        donorsBox.innerHTML = `
+          <div class="aside-supporters-label">Donations to this request</div>
+          ${donors.slice(0, 3).map(d => `
+            <div class="aside-supporter-row">
+              <span>${escapeHtml(d.name)} <small>· ${timeAgo(d.at)}</small></span>
+              <strong>${formatGHS(d.amount)}</strong>
+            </div>
+          `).join('')}
+        `;
+      }
+    }
   };
+
+  /* ---- Aside panel: donations to every request except the one on the card ---- */
+  window._updateOtherDonations = function(currentNeed) {
+    const list = document.getElementById('aside-activity-list');
+    const heading = document.getElementById('aside-activity-heading');
+    if (!list || !heading) return;
+    heading.textContent = currentNeed ? 'Donations to other requests' : 'Recent donations';
+    const donations = AppState.needs
+      .filter(n => n !== currentNeed)
+      .flatMap(n => (n.recentDonors || []).map(d => ({ ...d, title: n.title })))
+      .sort((a, b) => b.at - a.at)
+      .slice(0, 3);
+    list.innerHTML = donations.map(d => `
+      <div class="activity-item">
+        <div class="activity-icon" aria-hidden="true">💚</div>
+        <div class="activity-info">
+          <div class="act-title">${escapeHtml(d.title)}</div>
+          <div class="act-sub">${escapeHtml(d.name)} · ${timeAgo(d.at)}</div>
+        </div>
+        <span class="activity-amt">${formatGHS(d.amount)}</span>
+      </div>
+    `).join('') || '<div class="aside-supporters-empty">No donations yet.</div>';
+  };
+
+  /* ---- Filter counts sync ---- */
+  window._updateFilterCounts = function() {
+    const open = AppState.needs.filter(isOpenInFeed);
+    const countFor = cat => {
+      if (cat === 'all') return open.length;
+      if (cat === 'saved') return AppState.saved.filter(id => !AppState.contributed.has(id)).length;
+      return open.filter(n => n.category === cat).length;
+    };
+    document.querySelectorAll('[data-count-for]').forEach(el => {
+      el.textContent = countFor(el.dataset.countFor);
+    });
+    document.querySelectorAll('.discover-mobile-filters .chip').forEach(chip => {
+      const cat = chip.dataset.filter;
+      const label = cat === 'all' ? 'All' : cat === 'saved' ? 'Saved' : cat;
+      chip.textContent = `${label} (${countFor(cat)})`;
+    });
+  };
+  window._updateFilterCounts();
 
   /* ---- Sidebar impact counter update ---- */
   window._updateSidebarImpact = function() {
-    const total = AppState.activityLog.filter(e => e.type === 'donation').reduce((s, e) => s + e.amount, 0);
-    const count = AppState.activityLog.filter(e => e.type === 'donation').length;
+    const { total, helped } = donationStats();
     const sv = document.getElementById('sidebar-total');
     const sc = document.getElementById('sidebar-count');
+    const ssum = document.getElementById('sidebar-summary-total');
     if (sv) sv.textContent = formatGHS(total);
-    if (sc) sc.textContent = `${count} ${count === 1 ? 'life' : 'lives'} helped`;
+    if (ssum) ssum.textContent = formatGHS(total);
+    if (sc) sc.textContent = `${helped} ${helped === 1 ? 'life' : 'lives'} helped`;
   };
 });

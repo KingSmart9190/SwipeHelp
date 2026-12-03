@@ -1,0 +1,459 @@
+/* SwipeHelp UI tests: drive the real page in headless Chrome over the DevTools protocol.
+   No dependencies. Run with `npm test` (Node 22+ and Chrome or Edge installed).
+   Set CHROME_PATH if the browser isn't found. */
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../frontend');
+const PORT = 9300 + Math.floor(Math.random() * 600);
+const browserPath = [
+  process.env.CHROME_PATH,
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(p => p && fs.existsSync(p));
+if (!browserPath) { console.error('Chrome not found: set CHROME_PATH'); process.exit(2); }
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'swipehelp-test-'));
+const browser = spawn(browserPath, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--no-first-run', 'about:blank']);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let tabs;
+for (let i = 0; i < 60 && !tabs; i++) {
+  try { tabs = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json(); } catch { await sleep(250); }
+}
+const ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
+await new Promise(r => { ws.onopen = r; });
+
+let msgId = 0;
+const pending = {};
+const pageErrors = [];
+ws.onmessage = m => {
+  const d = JSON.parse(m.data);
+  if (d.id) pending[d.id](d);
+  else if (d.method === 'Runtime.exceptionThrown') pageErrors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
+};
+const send = (method, params = {}) => new Promise(r => { pending[++msgId] = r; ws.send(JSON.stringify({ id: msgId, method, params })); });
+const evaluate = async expression => {
+  const d = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (d.result.exceptionDetails) throw new Error(d.result.exceptionDetails.exception?.description || 'evaluate failed');
+  return d.result.result.value;
+};
+const key = async (k, code, vk, modifiers = 0, text) => {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: vk, modifiers, text });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk, modifiers });
+};
+const left  = () => key('ArrowLeft', 'ArrowLeft', 37);
+const right = () => key('ArrowRight', 'ArrowRight', 39);
+const space = () => key(' ', 'Space', 32, 0, ' ');
+const enter = () => key('Enter', 'Enter', 13, 0, '\r');
+const tab   = (shift = false) => key('Tab', 'Tab', 9, shift ? 8 : 0);
+const ANIM = 600;
+
+async function load(width = 1440, { app = true } = {}) {
+  await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 900 });
+  await send('Page.navigate', { url: pathToFileURL(path.join(root, 'index.html')).href });
+  /* Wait for the app's scripts, not 'complete': that also waits for web fonts, which can be slow */
+  let ready = false;
+  for (let i = 0; i < 150 && !ready; i++) {
+    await sleep(100);
+    ready = await evaluate(`document.readyState !== 'loading' && typeof AppState === 'object' && typeof renderDiscover === 'function'`).catch(() => false);
+  }
+  if (!ready) throw new Error('page did not load within 15 s');
+  await sleep(150);
+  if (app) {
+    await evaluate(`AppState.user = { name: 'Test U', initials: 'TU' }; navigate('page-discover', { onEnter: renderDiscover }); 1`);
+    await sleep(250);
+  }
+}
+const state = () => evaluate(`[AppState.skipped.size, AppState.saved.length, AppState.currentPage.replace('page-', '')]`);
+const cardTitle = () => evaluate(`document.querySelector('.need-card h3')?.textContent ?? null`);
+
+let passed = 0, failed = 0;
+function check(name, actual, expected) {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected);
+  ok ? passed++ : failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : `\n     expected ${JSON.stringify(expected)}\n     got      ${JSON.stringify(actual)}`}`);
+}
+async function test(name, fn) {
+  try { await fn(); } catch (e) { failed++; console.log(`FAIL ${name}: ${e.message}`); }
+}
+
+await send('Page.enable');
+await send('Runtime.enable');
+
+/* ---------- Layout ---------- */
+await test('layout', async () => {
+  for (const w of [320, 375, 520, 768, 899, 900, 1024, 1160, 1440]) {
+    await load(w);
+    const problems = await evaluate(`(() => {
+      const bad = [];
+      if (document.documentElement.scrollWidth > ${w}) bad.push('page scrolls sideways');
+      document.querySelectorAll('#page-discover *, .desktop-nav *').forEach(e => {
+        const r = e.getBoundingClientRect();
+        if (r.width && (r.right > ${w} + 1 || r.left < -1)) bad.push('off screen: ' + (e.id || e.className));
+      });
+      document.querySelectorAll('#page-discover button:not(.read-more-btn), #page-discover .proof-text').forEach(e => {
+        if (e.clientWidth && e.scrollWidth > e.clientWidth + 1) bad.push('clipped: ' + (e.id || e.className));
+      });
+      return bad;
+    })()`);
+    check(`layout ${w}px`, problems, []);
+    const shown = await evaluate(`['.discover-sidebar', '.discover-aside', '.discover-mobile-filters', '.swipe-hint', '.desktop-swipe-hint']
+      .map(q => document.querySelector(q).getClientRects().length > 0)`);
+    check(`panels ${w}px`, shown, w < 900 ? [false, true, true, true, false] : [true, true, false, false, true]);
+  }
+  for (const page of ['landing', 'pay', 'activity', 'post']) for (const w of [320, 1440]) {
+    await load(w);
+    await evaluate(page === 'landing' ? `navigate('page-landing')` : page === 'pay' ? `openPayPage(AppState.needs[0])` : `navigate('page-${page}')`);
+    await sleep(200);
+    check(`${page} ${w}px fits`, await evaluate(`document.documentElement.scrollWidth <= ${w}`), true);
+  }
+});
+
+/* ---------- Swiping, keyboard and buttons ---------- */
+await test('keyboard', async () => {
+  await load();
+  await left(); await sleep(ANIM); check('← skips', await state(), [1, 0, 'discover']);
+  await space(); await sleep(ANIM); check('Space saves', await state(), [1, 1, 'discover']);
+  await left(); await left(); await sleep(ANIM + 100); check('two quick presses = one action', await state(), [2, 1, 'discover']);
+  await key('ArrowLeft', 'ArrowLeft', 37, 2); await sleep(ANIM); check('Ctrl+← ignored', await state(), [2, 1, 'discover']);
+  const before = await cardTitle();
+  await right(); await sleep(ANIM); check('→ opens payment', await state(), [2, 1, 'pay']);
+  await evaluate(`document.querySelector('#page-pay .desktop-page-header [data-back]').click()`); await sleep(300);
+  check('Back from payment shows the same request', await cardTitle(), before);
+
+  await load();
+  await evaluate(`document.querySelector('.sidebar-collapsible summary').focus()`);
+  await space(); await sleep(ANIM);
+  check('Space on a sidebar toggle opens it, not Save', [await state(), await evaluate(`document.querySelector('.sidebar-collapsible').open`)], [[0, 0, 'discover'], true]);
+  await left(); await sleep(ANIM); check('arrows still work from a focused control', await state(), [1, 0, 'discover']);
+});
+
+await test('drag', async () => {
+  const drag = async (dx, dy) => {
+    const [x, y] = await evaluate(`(() => { const r = document.querySelector('.need-card .meta').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+    const mouse = (type, mx, my) => send('Input.dispatchMouseEvent', { type, x: mx, y: my, button: 'left', buttons: 1, clickCount: 1 });
+    await mouse('mousePressed', x, y); await mouse('mouseMoved', x + dx / 2, y + dy / 2);
+    await mouse('mouseMoved', x + dx, y + dy); await mouse('mouseReleased', x + dx, y + dy);
+    await sleep(ANIM);
+  };
+  await load();
+  await drag(0, -150); check('drag up saves', await state(), [0, 1, 'discover']);
+  await drag(-150, 0); check('drag left skips', await state(), [1, 1, 'discover']);
+  await drag(150, 0); check('drag right opens payment', await state(), [1, 1, 'pay']);
+  await load();
+  await evaluate(`swipeEngine._start(300, 300, document.querySelector('.need-card .meta'), true); swipeEngine._move(360, 300); document.dispatchEvent(new Event('touchcancel'))`);
+  check('cancelled touch puts the card back', await evaluate(`[document.querySelector('.need-card').style.transform, swipeEngine.isDragging]`), ['translateX(0px) translateY(0px) rotate(0deg)', false]);
+});
+
+/* ---------- Filters, saved view, undo ---------- */
+await test('filters', async () => {
+  await load();
+  await evaluate(`document.querySelector('.filter-item[data-filter=Rent]').click()`);
+  check('Rent filter shows only Rent', await evaluate(`discoverList().map(n => n.category)`), ['Rent']);
+  await left(); await sleep(ANIM);
+  check('empty category message', await evaluate(`document.querySelector('#no-cards-state h3').textContent`), 'No more Rent requests');
+  check('offer to show skipped', await evaluate(`!document.getElementById('btn-show-skipped').hidden`), true);
+  check('shortcut hints hide with the buttons', await evaluate(`document.querySelector('.desktop-swipe-hint').getClientRects().length`), 0);
+  await evaluate(`document.getElementById('btn-show-skipped').click()`);
+  check('skipped request comes back', await cardTitle(), 'Rent for December');
+  check('counts show what is left', await evaluate(`document.querySelector('[data-count-for=all]').textContent`), '5');
+  await evaluate(`document.querySelector('.filter-item[data-filter=all]').click()`);
+  await left(); await sleep(ANIM);
+  check('All count drops after a skip', await evaluate(`document.querySelector('[data-count-for=all]').textContent`), '4');
+});
+
+await test('undo', async () => {
+  await load();
+  const first = await cardTitle();
+  await left(); await sleep(ANIM);
+  check('undo bar names the skip', await evaluate(`document.querySelector('#undo-bar .undo-text').textContent`), `Skipped: ${first}`);
+  await evaluate(`document.getElementById('btn-undo').focus()`); await enter(); await sleep(200);
+  check('undo brings the request back', [await cardTitle(), await evaluate(`AppState.skipped.size`)], [first, 0]);
+  check('undo bar hides and focus moves to Skip', await evaluate(`[document.getElementById('undo-bar').hidden, document.activeElement.id]`), [true, 'btn-pass']);
+});
+
+await test('saved view', async () => {
+  await load();
+  const first = await cardTitle();
+  await space(); await sleep(ANIM);
+  await evaluate(`document.querySelector('.filter-item[data-filter=saved]').click()`);
+  check('saved view shows the saved request', await cardTitle(), first);
+  check('Save becomes Remove', await evaluate(`document.querySelector('#btn-save span').textContent`), 'Remove from saved');
+  await space(); await sleep(ANIM);
+  check('Space removes it', await evaluate(`AppState.saved.length`), 0);
+  await evaluate(`document.getElementById('btn-undo').click()`);
+  check('undo restores it', [await evaluate(`AppState.saved.length`), await cardTitle()], [1, first]);
+});
+
+await test('expired and fully funded', async () => {
+  await load();
+  await evaluate(`AppState.needs[0].deadline = 'Jan 1, 2020'; renderDiscover()`);
+  check('Contribute shows Expired', await evaluate(`[document.getElementById('btn-contribute').textContent, document.getElementById('btn-contribute').getAttribute('aria-disabled')]`), ['Expired', 'true']);
+  await right(); await sleep(ANIM); check('→ does not open payment', await state(), [0, 0, 'discover']);
+  await evaluate(`document.getElementById('btn-contribute').click()`); await sleep(ANIM);
+  check('button does not either', await state(), [0, 0, 'discover']);
+  await load();
+  await evaluate(`AppState.needs[0].amount = AppState.needs[0].goal; renderDiscover()`);
+  check('funded request says so', await evaluate(`document.getElementById('btn-contribute').textContent`), 'Fully funded');
+});
+
+/* ---------- Payment ---------- */
+const payFor = async (i = 0) => { await evaluate(`openPayPage(AppState.needs[${i}])`); await sleep(200); };
+const setValue = (id, v) => evaluate(`(() => { const el = document.getElementById('${id}'); el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input')); })()`);
+const log = () => evaluate(`AppState.activityLog.length`);
+
+await test('payment', async () => {
+  await load(); await payFor();
+  await evaluate(`submitContribution()`);
+  check('missing mobile money number refused', [await log(), await evaluate(`document.activeElement.id`)], [0, 'momo-number']);
+  await setValue('momo-number', '123');
+  await evaluate(`submitContribution()`); check('short number refused', await log(), 0);
+
+  await evaluate(`document.querySelector('[data-method=card]').click()`);
+  await evaluate(`submitContribution()`); check('blank card refused', await log(), 0);
+  await setValue('card-number', '4242 4242 4242 4241');
+  await evaluate(`submitContribution()`); check('bad card number refused', await log(), 0);
+  await setValue('card-number', '4242 4242 4242 4242'); await setValue('card-expiry', '01/20'); await setValue('card-cvv', '123');
+  await evaluate(`submitContribution()`); check('expired card refused', await log(), 0);
+  await setValue('card-expiry', '12/40');
+  await evaluate(`const b = document.getElementById('pay-submit-btn'); b.click(); b.click()`);
+  check('valid card accepted once, despite a double click', await log(), 1);
+
+  await load(); await payFor(0);
+  check('chips above what is left are disabled', await evaluate(`[...document.querySelectorAll('.amount-chip')].map(c => c.disabled)`), [false, false, false, false]);
+  await evaluate(`AppState.needs[1].amount = 400`); await payFor(1);
+  check('only GH₵ 80 left: 100 and 200 disabled', await evaluate(`[...document.querySelectorAll('.amount-chip')].map(c => c.disabled)`), [false, false, true, true]);
+  await setValue('custom-amount', '5000');
+  check('too much is refused with a reason', [await evaluate(`selectedAmount`), await evaluate(`document.getElementById('amount-error').textContent`)], [null, 'This request only needs GH₵ 80 more.']);
+  check('the error replaces the hint', await evaluate(`document.getElementById('amount-hint').hidden`), true);
+  await setValue('custom-amount', '');
+  check('clearing the amount clears the choice', [await evaluate(`selectedAmount`), await evaluate(`document.getElementById('pay-submit-btn').textContent`)], [null, 'Choose an amount']);
+  await setValue('custom-amount', '10.5'); await setValue('momo-number', '024 000 0000');
+  check('decimals kept', await evaluate(`selectedAmount`), 10.5);
+  await evaluate(`submitContribution()`);
+  check('decimal gift recorded', [await log(), await evaluate(`AppState.needs[1].amount`)], [1, 410.5]);
+  await setValue('custom-amount', '20');
+  check('editing during payment keeps "Processing…"', await evaluate(`document.getElementById('pay-submit-btn').textContent`), 'Processing…');
+});
+
+await test('after paying', async () => {
+  await load();
+  const first = await cardTitle();
+  await payFor(0); await setValue('momo-number', '0240000000'); await evaluate(`submitContribution()`); await sleep(700);
+  await evaluate(`navigate('page-discover', { onEnter: renderDiscover })`); await sleep(200);
+  check('paid request leaves the feed', (await cardTitle()) !== first, true);
+  check('donation listed under other requests', await evaluate(`[...document.querySelectorAll('#aside-activity-list .act-sub')].some(e => /Test U/.test(e.textContent))`), true);
+  await evaluate(`AppState.contributed.delete(AppState.needs[0].id)`);
+  await payFor(0); await setValue('custom-amount', '20'); await setValue('momo-number', '0240000000'); await evaluate(`submitContribution()`); await sleep(700);
+  check('two gifts to one person = one life helped', await evaluate(`document.querySelectorAll('#activity-stats .stat-value')[1].textContent`), '1');
+
+  await evaluate(`AppState.addToActivity({ type: 'donation', needId: 99, title: '<img src=x onerror="window.__xss=1">', name: '<b>x</b>', amount: 1 }); renderActivity()`);
+  await sleep(200);
+  check('activity text is escaped', await evaluate(`!!window.__xss || !!document.querySelector('#activity-list img, #activity-list b')`), false);
+});
+
+/* ---------- Card details ---------- */
+await test('card', async () => {
+  await load();
+  const story = () => evaluate(`(() => { const b = document.querySelector('.read-more-btn'); return [b.textContent, b.getAttribute('aria-expanded'), document.getElementById('story-rest').hidden]; })()`);
+  await evaluate(`document.querySelector('.read-more-btn').focus()`); await enter();
+  check('More expands the story', await story(), ['Less', 'true', false]);
+  await space(); await sleep(ANIM);
+  check('Space on Less collapses, card stays', [await story(), await state()], [['More', 'false', true], [0, 0, 'discover']]);
+  check('only the story has More', await evaluate(`document.querySelectorAll('.read-more-btn').length`), 1);
+
+  await evaluate(`document.querySelector('[data-action=request-access]').focus()`); await enter();
+  check('request copy keeps focus', await evaluate(`[document.activeElement.innerText, document.activeElement.getAttribute('aria-disabled')]`), ['Copy requested ✓', 'true']);
+  check('download', await evaluate(`(async () => {
+    let text, name; const create = URL.createObjectURL;
+    URL.createObjectURL = b => { text = b.text(); return create.call(URL, b); };
+    HTMLAnchorElement.prototype.click = function () { name = this.download; };
+    document.querySelector('[data-action=download-summary]').click();
+    return [name, (await text).split('\\n')[0]];
+  })()`), ['swipehelp-verification-1.txt', 'SwipeHelp — Verification Record']);
+
+  check('side lists never overlap', await evaluate(`AppState.needs.map(n => { window._updateAsidePanel(n);
+    return [...document.querySelectorAll('#aside-activity-list .act-title')].some(e => e.textContent === n.title); })`), [false, false, false, false, false]);
+
+  await load();
+  await evaluate(`AppState.needs.slice(1).forEach(n => AppState.skipped.add(n.id)); renderDiscover();
+    document.getElementById('btn-pass').focus(); document.getElementById('btn-pass').click()`);
+  await sleep(ANIM);
+  check('focus moves to the message when the last card goes', await evaluate(`document.activeElement.tagName`), 'H3');
+});
+
+/* ---------- Keyboard access ---------- */
+await test('focus order', async () => {
+  for (const w of [1440, 375]) {
+    await load(w);
+    const seen = [];
+    for (let i = 0; i < 40; i++) {
+      await tab();
+      const info = await evaluate(`(() => {
+        const e = document.activeElement; if (e === document.body) return null;
+        const c = getComputedStyle(e), r = e.getBoundingClientRect();
+        const nav = document.querySelector('#page-discover .bottom-nav');
+        const navTop = nav && nav.offsetHeight ? nav.getBoundingClientRect().top : innerHeight;
+        return [(e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\\s+/g, ' '),
+          c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) >= 2,
+          !!e.closest('.bottom-nav') || (r.top >= 0 && r.bottom <= navTop + 1)];
+      })()`);
+      if (!info || (seen[0] && info[0] === seen[0][0])) break;
+      seen.push(info);
+    }
+    check(`every stop named, outlined and visible at ${w}px`, seen.filter(([name, ring, visible]) => !name || !ring || !visible), []);
+  }
+  await load();
+  await evaluate(`document.getElementById('dnav-post').focus()`); await enter(); await sleep(300);
+  check('nav link works with Enter', (await state())[2], 'post');
+  await evaluate(`window.__picks = 0; document.getElementById('proof-file').addEventListener('click', e => { e.preventDefault(); window.__picks++; }); document.getElementById('upload-zone').focus()`);
+  await enter(); await space();
+  check('upload area opens with Enter and Space', await evaluate(`window.__picks`), 2);
+});
+
+await test('modals', async () => {
+  await load(1440, { app: false });
+  await evaluate(`document.getElementById('open-login').focus(); document.getElementById('open-login').click()`); await sleep(300);
+  let escaped = 0;
+  for (let i = 0; i < 12; i++) { await tab(i % 3 === 2); if (!await evaluate(`!!document.activeElement.closest('#modal-login .modal-box')`)) escaped++; }
+  check('Tab stays inside the login window', escaped, 0);
+  check('"Create an account" is a focusable button', await evaluate(`document.getElementById('switch-to-register').tagName`), 'BUTTON');
+  await key('Escape', 'Escape', 27); await sleep(100);
+  check('Escape returns focus to Log in', await evaluate(`document.activeElement.id`), 'open-login');
+  await evaluate(`document.getElementById('open-login').click()`); await sleep(200);
+  await evaluate(`document.getElementById('switch-to-register').click()`); await sleep(200);
+  await key('Escape', 'Escape', 27); await sleep(100);
+  check('focus returns after switching windows', await evaluate(`document.activeElement.id`), 'open-login');
+});
+
+/* ---------- Supabase mode (with the stand-in client from fake-supabase.js) ---------- */
+const fakeClient = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-supabase.js'), 'utf8');
+async function loadRemote({ signedIn = true, width = 1440 } = {}) {
+  const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__startSignedIn = ${signedIn};\n${fakeClient}`,
+  })).result;
+  await load(width, { app: false });
+  await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await sleep(300);
+}
+const calls = key => evaluate(`window.__calls.filter(c => c.key === ${JSON.stringify(key)}).map(c => c.payload ?? c.filters ?? null)`);
+const lastToast = () => evaluate(`[...document.querySelectorAll('.toast')].pop()?.textContent.replace(/^\\S+\\s+/, '') ?? ''`);
+
+await test('supabase: session and loading', async () => {
+  await loadRemote();
+  check('uses Supabase', await evaluate(`Backend.mode`), 'supabase');
+  check('a saved session opens the app', [await evaluate(`AppState.currentPage`), await evaluate(`AppState.user.name`)], ['page-discover', 'Kofi Asante']);
+  check('requests come from the database', await cardTitle(), 'Remote school fees');
+  check('saved list comes from the database', await evaluate(`AppState.saved`), [3]);
+  check('recent donations come from the database', await evaluate(`AppState.needs[1].recentDonors.map(d => [d.name, d.amount])`), [['Esi O.', 80]]);
+  check('times are shown relative to now', await evaluate(`timeAgo(AppState.needs[1].recentDonors[0].at)`), '5 min ago');
+
+  await evaluate(`window.__fail['select needs'] = { message: 'relation does not exist' }; loadAppData()`); await sleep(300);
+  check('a load failure says so, without raw errors', [await evaluate(`document.querySelector('#no-cards-state h3').textContent`),
+    await evaluate(`document.querySelector('#no-cards-state p').textContent`), await evaluate(`!document.getElementById('btn-retry').hidden`)],
+    ["Couldn't load requests", 'Could not load requests. Please try again.', true]);
+  await evaluate(`document.getElementById('btn-retry').click()`); await sleep(300);
+  check('Try again reloads', await cardTitle(), 'Remote school fees');
+});
+
+await test('supabase: actions are saved', async () => {
+  await loadRemote();
+  await left(); await sleep(ANIM + 100);
+  check('a skip is saved', await calls('insert skipped_needs'), [{ need_id: 1 }]);
+  await evaluate(`document.getElementById('btn-undo').click()`); await sleep(200);
+  check('undoing it deletes the row', (await calls('delete skipped_needs')).length, 1);
+  await space(); await sleep(ANIM + 100);
+  check('a save is saved', await calls('insert saved_needs'), [{ need_id: 1 }]);
+
+  await evaluate(`window.__fail['insert skipped_needs'] = { message: 'Failed to fetch' }`);
+  const title = await cardTitle();
+  await left(); await sleep(ANIM + 300);
+  check('a failed save puts the card back', [await cardTitle(), await evaluate(`AppState.skipped.size`)], [title, 0]);
+  check('and explains why', await lastToast(), 'Could not reach SwipeHelp. Check your connection and try again.');
+
+  await evaluate(`document.querySelector('[data-action=request-access]').click()`); await sleep(200);
+  check('a copy request is saved', await calls('insert copy_requests'), [{ need_id: 2 }]);
+});
+
+await test('supabase: contributing', async () => {
+  await loadRemote();
+  await payFor(1); await setValue('momo-number', '0240000000'); await setValue('custom-amount', '25');
+  await evaluate(`window.__fail['rpc contribute'] = { code: 'P0001', message: 'This request has expired, so it can no longer take contributions.' }`);
+  await evaluate(`submitContribution()`); await sleep(300);
+  check('a refused gift shows the server reason and changes nothing', [await lastToast(), await log(), await evaluate(`AppState.currentPage`),
+    await evaluate(`document.getElementById('pay-submit-btn').disabled`)],
+    ['This request has expired, so it can no longer take contributions.', 0, 'page-pay', false]);
+  await evaluate(`submitContribution()`); await sleep(800);
+  check('a gift calls contribute() with the details', (await calls('rpc contribute')).pop(), { p_need_id: 2, p_amount: 25, p_method: 'momo' });
+  check('totals come back from the database', await evaluate(`[AppState.needs[1].amount, AppState.needs[1].donors]`), [345, 4]);
+  check('then the activity page shows it', [await evaluate(`AppState.currentPage`), await log()], ['page-activity', 1]);
+  await evaluate(`window.__fail['rpc contribute'] = { code: '42883', message: 'function public.contribute does not exist' }`);
+  await payFor(2); await setValue('momo-number', '0240000000'); await evaluate(`submitContribution()`); await sleep(300);
+  check('unexpected errors get a plain message', await lastToast(), 'Your contribution could not be recorded. Please try again.');
+});
+
+await test('supabase: posting', async () => {
+  await loadRemote();
+  await evaluate(`navigate('page-post', { onEnter: initPostNeed })`); await sleep(200);
+  await evaluate(`(() => {
+    const f = document.getElementById('post-form');
+    f.need_title.value = 'Bus fare'; f.amount.value = '120'; f.story.value = 'Interview in Accra.';
+    const dt = new DataTransfer(); dt.items.add(new File(['%PDF'], 'ticket quote.pdf', { type: 'application/pdf' }));
+    document.getElementById('proof-file').files = dt.files;
+    f.requestSubmit();
+  })()`);
+  await sleep(1000);
+  const upload = (await calls('upload proofs'))[0];
+  check('the document goes in the user\'s folder', [upload.path.startsWith('user-1/'), upload.path.endsWith('-ticket_quote.pdf'), upload.type], [true, true, 'application/pdf']);
+  const insert = (await calls('insert needs'))[0];
+  check('the need is saved with its document', [insert.title, insert.goal, insert.proof_path === upload.path, insert.proof_name], ['Bus fare', 120, true, 'ticket quote.pdf']);
+  check('the poster sees it first, with their own download', [await cardTitle(), await evaluate(`!!document.querySelector('[data-action=download-own]')`)], ['Bus fare', true]);
+  await evaluate(`document.querySelector('[data-action=download-own]').click()`); await sleep(200);
+  check('downloading uses a short-lived link', (await calls('sign proofs'))[0], upload.path);
+});
+
+await test('supabase: signing in and out', async () => {
+  await loadRemote({ signedIn: false });
+  check('no session: landing page', await evaluate(`AppState.currentPage`), 'page-landing');
+  await evaluate(`openModal('modal-login'); document.getElementById('login-email').value = 'kofi@example.com'; document.getElementById('login-password').value = 'wrong'; document.getElementById('login-form').requestSubmit()`);
+  await sleep(300);
+  check('a wrong password is explained', [await lastToast(), await evaluate(`AppState.currentPage`)], ['Invalid login credentials', 'page-landing']);
+  await evaluate(`document.getElementById('login-password').value = 'correct-horse'; document.getElementById('login-form').requestSubmit()`);
+  await sleep(600);
+  check('the right one opens the app with their data', [await evaluate(`AppState.currentPage`), await evaluate(`AppState.saved`)], ['page-discover', [3]]);
+
+  await evaluate(`window.confirm = () => true; document.getElementById('desktop-avatar').click()`); await sleep(300);
+  check('logging out ends the session and clears data', [(await calls('auth signOut')).length, await evaluate(`AppState.currentPage`), await evaluate(`AppState.needs.length`)], [1, 'page-landing', 0]);
+
+  await evaluate(`openModal('modal-register'); const f = document.getElementById('register-form');
+    f.fullname.value = 'Esi Owusu'; f.email.value = 'esi@example.com'; f.password.value = 'longenough'; f.requestSubmit()`);
+  await sleep(400);
+  check('sign-up sends name and role', (await calls('auth signUp'))[0], { email: 'esi@example.com', meta: { full_name: 'Esi Owusu', role: 'seeker' } });
+  check('then asks them to confirm their email', [await evaluate(`document.getElementById('modal-login').classList.contains('open')`),
+    await evaluate(`document.getElementById('login-email').value`), /Check your email/.test(await lastToast())], [true, 'esi@example.com', true]);
+});
+
+/* ---------- Files ---------- */
+await test('assets', async () => {
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const missing = [...html.matchAll(/(?:src|href|poster)="((?:assets|css|js)\/[^"]+)"/g)].map(m => m[1])
+    .filter(p => !fs.existsSync(path.join(root, p)));
+  check('every local file the page uses exists', missing, []);
+});
+
+check('no script errors on the page', pageErrors, []);
+await send('Browser.close').catch(() => {});
+ws.close();
+browser.kill();
+/* Chrome can hold the profile for a moment after exiting */
+for (let i = 0; i < 20; i++) {
+  try { fs.rmSync(profile, { recursive: true, force: true }); break; } catch { await sleep(250); }
+}
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
