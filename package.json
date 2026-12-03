@@ -1,0 +1,17 @@
+{
+  "name": "swipehelp",
+  "private": true,
+  "description": "SwipeHelp front-end prototype",
+  "type": "module",
+  "scripts": {
+    "test": "node tests/db.test.mjs && node tests/ui.test.mjs",
+    "test:db": "node tests/db.test.mjs",
+    "test:ui": "node tests/ui.test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.16"
+  }
+}

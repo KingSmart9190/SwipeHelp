@@ -1,0 +1,200 @@
+/* SwipeHelp database tests: run the Supabase migration in PGlite (Postgres in Node) and check
+   the security rules by acting as anonymous visitors and as signed-in users.
+   Supabase's own pieces (auth.users, auth.uid(), the anon/authenticated roles, storage, and its
+   default grants) are recreated below as small stand-ins. Run with `npm run test:db`. */
+import { PGlite } from '@electric-sql/pglite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const migrationsDir = path.join(root, 'supabase/migrations');
+const db = new PGlite();
+
+await db.exec(`
+  create role anon nologin;
+  create role authenticated nologin;
+  create role service_role nologin bypassrls;
+  grant usage on schema public to anon, authenticated, service_role;
+
+  -- Supabase's default: everything in public is granted to the API roles
+  alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+  alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+  alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
+
+  create schema auth;
+  create table auth.users (
+    id uuid primary key default gen_random_uuid(),
+    email text,
+    raw_user_meta_data jsonb not null default '{}'
+  );
+  create function auth.uid() returns uuid language sql stable as
+    $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  grant usage on schema auth to anon, authenticated;
+
+  create schema storage;
+  create table storage.buckets (id text primary key, name text, public boolean,
+    file_size_limit bigint, allowed_mime_types text[]);
+  create table storage.objects (id uuid primary key default gen_random_uuid(),
+    bucket_id text references storage.buckets, name text not null, owner uuid default auth.uid());
+  alter table storage.objects enable row level security;
+  create function storage.foldername(name text) returns text[] language sql immutable as $$
+    select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
+  grant usage on schema storage to anon, authenticated;
+  grant select, insert, update, delete on storage.objects to anon, authenticated;
+`);
+
+for (const file of fs.readdirSync(migrationsDir).filter(f => f.endsWith('.sql')).sort()) {
+  await db.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+}
+await db.exec(fs.readFileSync(path.join(root, 'supabase/seed.sql'), 'utf8'));
+
+/* ---------- helpers ---------- */
+let passed = 0, failed = 0;
+function check(name, actual, expected) {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected);
+  ok ? passed++ : failed++;
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : `\n     expected ${JSON.stringify(expected)}\n     got      ${JSON.stringify(actual)}`}`);
+}
+
+async function createUser(email, fullName, role = 'donor') {
+  const { rows } = await db.query(
+    `insert into auth.users (email, raw_user_meta_data) values ($1, $2) returning id`,
+    [email, JSON.stringify({ full_name: fullName, role })]);
+  return rows[0].id;
+}
+
+/* Run SQL as an API caller: 'anon', or a user id (signed in as 'authenticated') */
+async function as(who, sql, params = []) {
+  await db.exec('reset role');
+  await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [who === 'anon' ? '' : who]);
+  await db.exec(`set role ${who === 'anon' ? 'anon' : 'authenticated'}`);
+  try {
+    return (await db.query(sql, params)).rows;
+  } finally {
+    await db.exec('reset role');
+  }
+}
+/* The error message, or 'ok' if the statement succeeded */
+async function attempt(who, sql, params = []) {
+  try { await as(who, sql, params); return 'ok'; } catch (e) { return e.message; }
+}
+const denied = msg => /permission denied|row-level security/.test(msg);
+const admin = async (sql, params = []) => (await db.query(sql, params)).rows;
+const need = async id => (await admin(`select amount_raised::float as raised, donor_count as donors from needs where id = $1`, [id]))[0];
+
+const ama   = await createUser('ama@example.com', 'Ama  Mensah ', 'seeker');
+const kofi  = await createUser('kofi@example.com', 'Kofi Asante');
+const trust = await createUser('trust@example.com', 'Trust Reviewer');
+await admin(`update profiles set is_trust_team = true where id = $1`, [trust]);
+const [school, electricity] = (await admin(`select id from needs order by id limit 2`)).map(r => r.id);
+
+/* ---------- profiles ---------- */
+check('sign-up creates a profile from name and role',
+  await admin(`select full_name, role, is_trust_team from profiles where id = $1`, [ama]),
+  [{ full_name: 'Ama  Mensah', role: 'seeker', is_trust_team: false }]);
+check('display name is first name + initial', (await admin(`select display_name('Ama  Mensah ') as n`))[0].n, 'Ama M.');
+check('signing up with no name uses the email', (await admin(`select full_name from profiles where id = $1`,
+  [await createUser('esi@example.com', '')]))[0].full_name, 'esi');
+check('visitors cannot read profiles', denied(await attempt('anon', `select * from profiles`)), true);
+check('users see only their own profile', (await as(kofi, `select id from profiles`)).map(r => r.id), [kofi]);
+check('users cannot make themselves Trust Team',
+  denied(await attempt(kofi, `update profiles set is_trust_team = true where id = $1`, [kofi])), true);
+
+/* ---------- needs ---------- */
+check('visitors read the feed', (await as('anon', `select count(*)::int as n from needs`))[0].n, 5);
+check('visitors cannot post', denied(await attempt('anon', `insert into needs (title, category, story, goal) values ('x', 'Rent', 'y', 10)`)), true);
+
+const posted = (await as(ama, `insert into needs (title, category, story, goal, proof_path, proof_name, proof_type)
+  values ('Bus fare', 'Other', 'Need to get to an interview.', 120, $1, 'ticket.pdf', 'PDF · 12 KB')
+  returning id, owner_id, requester_name, amount_raised::float as raised, verification_status`, [`${ama}/abc-ticket.pdf`]))[0];
+check('a new need belongs to its poster, starts at zero and unverified',
+  [posted.owner_id, posted.requester_name, posted.raised, posted.verification_status], [ama, 'Ama M.', 0, 'pending']);
+check('posters cannot set protected fields',
+  denied(await attempt(ama, `insert into needs (title, category, story, goal, amount_raised) values ('x', 'Rent', 'y', 10, 5)`)), true);
+check('a need cannot point at someone else\'s document',
+  await attempt(ama, `insert into needs (title, category, story, goal, proof_path) values ('x', 'Rent', 'y', 10, $1)`, [`${kofi}/x.pdf`]),
+  'The supporting document must be one you uploaded.');
+check('owners can edit their story', await attempt(ama, `update needs set story = 'Updated story' where id = $1`, [posted.id]), 'ok');
+check('owners cannot edit totals', denied(await attempt(ama, `update needs set amount_raised = 100 where id = $1`, [posted.id])), true);
+check('owners cannot verify their own need', denied(await attempt(ama, `update needs set verification_status = 'verified' where id = $1`, [posted.id])), true);
+await as(kofi, `update needs set story = 'hacked' where id = $1`, [posted.id]);
+check('others cannot edit a need', (await admin(`select story from needs where id = $1`, [posted.id]))[0].story, 'Updated story');
+
+check('only the Trust Team verifies', await attempt(kofi, `select set_need_verification($1, 'verified')`, [posted.id]), 'Only the Trust Team can verify needs.');
+await as(trust, `select set_need_verification($1, 'rejected', 'Document unreadable')`, [posted.id]);
+check('rejected needs leave the public feed', (await as('anon', `select count(*)::int as n from needs where id = $1`, [posted.id]))[0].n, 0);
+check('but the owner still sees theirs', (await as(ama, `select verification_status from needs where id = $1`, [posted.id]))[0].verification_status, 'rejected');
+check('nobody can give to a rejected need', await attempt(kofi, `select contribute($1, 10, 'momo')`, [posted.id]), 'This request is no longer available.');
+
+/* ---------- contributions ---------- */
+const before = await need(electricity);
+check('visitors cannot contribute', denied(await attempt('anon', `select contribute($1, 10, 'momo')`, [electricity])), true);
+check('visitors cannot write contributions directly', denied(await attempt('anon', `insert into contributions (need_id, donor_name, amount, method) values ($1, 'x', 1, 'momo')`, [electricity])), true);
+check('users cannot write contributions directly', denied(await attempt(kofi, `insert into contributions (need_id, donor_name, amount, method) values ($1, 'x', 1, 'momo')`, [electricity])), true);
+
+check('a valid gift is recorded', await attempt(kofi, `select contribute($1, 25.5, 'momo')`, [electricity]), 'ok');
+check('totals rise and the donor is counted', await need(electricity), { raised: before.raised + 25.5, donors: before.donors + 1 });
+await as(kofi, `select contribute($1, 10, 'card')`, [electricity]);
+check('a second gift from the same person is not a new donor', await need(electricity), { raised: before.raised + 35.5, donors: before.donors + 1 });
+check('the donor shows as first name + initial',
+  (await as('anon', `select donor_name, amount::float as amount from recent_donations(3) where need_id = $1 limit 1`, [electricity]))[0],
+  { donor_name: 'Kofi A.', amount: 10 });
+
+const left = 480 - (before.raised + 35.5);
+check('more than the remaining amount is refused', await attempt(kofi, `select contribute($1, 1000, 'momo')`, [electricity]),
+  `This request only needs GH₵ ${Number.isInteger(left) ? left : left.toFixed(2)} more.`);
+check('three decimal places are refused', await attempt(kofi, `select contribute($1, 1.005, 'momo')`, [electricity]), 'Enter an amount in cedis, like 25 or 25.50.');
+check('zero is refused', await attempt(kofi, `select contribute($1, 0, 'momo')`, [electricity]), 'Enter an amount in cedis, like 25 or 25.50.');
+check('unknown methods are refused', await attempt(kofi, `select contribute($1, 5, 'seed')`, [electricity]), 'Choose mobile money or card.');
+await as(kofi, `select contribute($1, $2, 'momo')`, [electricity, left]);
+check('the last cedi completes the goal', await need(electricity), { raised: 480, donors: before.donors + 1 });
+check('a funded need refuses more', await attempt(ama, `select contribute($1, 1, 'momo')`, [electricity]), 'This request is already fully funded.');
+await admin(`update needs set deadline = current_date - 1 where id = $1`, [school]);
+check('an expired need refuses gifts', await attempt(kofi, `select contribute($1, 5, 'momo')`, [school]), 'This request has expired, so it can no longer take contributions.');
+await admin(`update needs set deadline = current_date + 14 where id = $1`, [school]);
+
+check('donors see only their own contributions',
+  [(await as(kofi, `select count(*)::int as n from contributions`))[0].n, (await as(ama, `select count(*)::int as n from contributions`))[0].n], [3, 0]);
+check('visitors cannot list contributions', denied(await attempt('anon', `select * from contributions`)), true);
+check('at most 3 recent donations per need',
+  Math.max(...(await as('anon', `select need_id, count(*)::int as n from recent_donations(3) group by need_id`)).map(r => r.n)), 3);
+
+/* ---------- saved, skipped, copy requests ---------- */
+await as(kofi, `insert into saved_needs (need_id) values ($1)`, [school]);
+await as(kofi, `insert into skipped_needs (need_id) values ($1)`, [electricity]);
+check('lists belong to the user who made them', [
+  (await as(kofi, `select count(*)::int as n from saved_needs`))[0].n,
+  (await as(ama, `select count(*)::int as n from saved_needs`))[0].n,
+  (await as(ama, `select count(*)::int as n from skipped_needs`))[0].n,
+], [1, 0, 0]);
+check('users cannot save on someone else\'s behalf',
+  denied(await attempt(ama, `insert into saved_needs (user_id, need_id) values ($1, $2)`, [kofi, electricity])), true);
+await as(ama, `delete from saved_needs where need_id = $1`, [school]);
+check('users cannot remove someone else\'s saved need', (await admin(`select count(*)::int as n from saved_needs`))[0].n, 1);
+
+check('a user asks for a redacted copy', await attempt(kofi, `insert into copy_requests (need_id) values ($1)`, [school]), 'ok');
+check('asking twice is refused', /duplicate key/.test(await attempt(kofi, `insert into copy_requests (need_id) values ($1)`, [school])), true);
+check('requests are private', (await as(ama, `select count(*)::int as n from copy_requests`))[0].n, 0);
+check('requests cannot be pre-approved', denied(await attempt(ama, `insert into copy_requests (need_id, status) values ($1, 'sent')`, [school])), true);
+check('the Trust Team sees and answers them', await attempt(trust, `update copy_requests set status = 'sent' where need_id = $1`, [school]), 'ok');
+await as(kofi, `update copy_requests set status = 'declined'`);
+check('requesters cannot change the status themselves', (await admin(`select status from copy_requests`))[0].status, 'sent');
+
+/* ---------- storage ---------- */
+check('uploads go in your own folder', await attempt(ama, `insert into storage.objects (bucket_id, name) values ('proofs', $1)`, [`${ama}/a.pdf`]), 'ok');
+check('not someone else\'s', denied(await attempt(ama, `insert into storage.objects (bucket_id, name) values ('proofs', $1)`, [`${kofi}/a.pdf`])), true);
+check('visitors cannot upload', denied(await attempt('anon', `insert into storage.objects (bucket_id, name) values ('proofs', 'x/a.pdf')`)), true);
+check('documents are hidden from other users and visitors', [
+  (await as(kofi, `select count(*)::int as n from storage.objects`))[0].n,
+  await attempt('anon', `select * from storage.objects`).then(m => m === 'ok' ? (0) : m),
+], [0, 0]);
+check('uploader and Trust Team can read them', [
+  (await as(ama, `select count(*)::int as n from storage.objects`))[0].n,
+  (await as(trust, `select count(*)::int as n from storage.objects`))[0].n,
+], [1, 1]);
+check('the bucket is private and limited to documents', await admin(`select public, file_size_limit::int as max from storage.buckets where id = 'proofs'`), [{ public: false, max: 10485760 }]);
+
+console.log(`\n${passed} passed, ${failed} failed`);
+await db.close();
+process.exit(failed ? 1 : 0);

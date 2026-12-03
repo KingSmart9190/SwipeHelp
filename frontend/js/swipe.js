@@ -4,7 +4,9 @@
    ===================================================== */
 
 class SwipeEngine {
-  constructor({ cardSelector, onSwipeRight, onSwipeLeft, onSwipeUp, threshold = 80 }) {
+  constructor({ cardSelector, onSwipeRight, onSwipeLeft, onSwipeUp, canSwipe, threshold = 80 }) {
+    /* Return false to refuse a direction (the card snaps back) */
+    this.canSwipe     = canSwipe || (() => true);
     this.cardSelector = cardSelector;
     this.onSwipeRight = onSwipeRight;
     this.onSwipeLeft  = onSwipeLeft;
@@ -15,6 +17,7 @@ class SwipeEngine {
     this.currentX = 0; this.currentY = 0;
     this.isTouch = false;
     this.isDragging = false;
+    this.isAnimating = false;
     this._bind();
   }
 
@@ -25,6 +28,15 @@ class SwipeEngine {
     document.addEventListener('touchstart', e => { const t = e.touches[0]; this._start(t.clientX, t.clientY, e.target, true); }, { passive: true });
     document.addEventListener('touchmove',  e => { const t = e.touches[0]; this._move(t.clientX, t.clientY); },  { passive: true });
     document.addEventListener('touchend',   () => this._end());
+    /* The browser took over the gesture (e.g. vertical scroll): put the card back */
+    document.addEventListener('touchcancel', () => this._cancel());
+  }
+
+  _cancel() {
+    if (!this.isDragging || !this.card) return;
+    this.isDragging = false;
+    this.card.style.transition = 'transform 0.2s ease';
+    this._snapBack();
   }
 
   _getCard(el) {
@@ -32,6 +44,7 @@ class SwipeEngine {
   }
 
   _start(x, y, target, isTouch) {
+    if (this.isAnimating) return;
     if (target.closest('button, a, input, textarea, select, details, summary, [data-no-swipe]')) return;
     const card = this._getCard(target);
     if (!card) return;
@@ -95,19 +108,22 @@ class SwipeEngine {
     this.isDragging = false;
     this.card.style.transition = 'transform 0.4s cubic-bezier(0.25, 0.46, 0.45, 0.94)';
 
+    let direction = null;
     if (!this.isTouch && this.currentY < -this.threshold && Math.abs(this.currentY) > Math.abs(this.currentX) * 1.2) {
-      this._flyOut('up');
+      direction = 'up';
     } else if (this.currentX > this.threshold) {
-      this._flyOut('right');
+      direction = 'right';
     } else if (this.currentX < -this.threshold) {
-      this._flyOut('left');
-    } else {
-      this._snapBack();
+      direction = 'left';
     }
+
+    if (direction && this.canSwipe(direction, this.card)) this._flyOut(direction);
+    else this._snapBack();
   }
 
   _flyOut(direction) {
     const card = this.card;
+    this.isAnimating = true;
     if (direction === 'up') {
       const vh = window.innerHeight;
       card.style.transform = `translateY(${-vh * 1.1}px) scale(0.95)`;
@@ -118,6 +134,7 @@ class SwipeEngine {
       card.style.transform = `translateX(${tx}px) rotate(${rot}deg)`;
     }
     setTimeout(() => {
+      this.isAnimating = false;
       card.style.display = 'none';
       if (direction === 'right' && this.onSwipeRight) this.onSwipeRight(card);
       if (direction === 'left'  && this.onSwipeLeft)  this.onSwipeLeft(card);
@@ -140,8 +157,11 @@ class SwipeEngine {
 
   /* Allow external trigger (button click or keyboard) */
   triggerSwipe(direction) {
+    /* One action per card: ignore repeats while a card is leaving or being dragged */
+    if (this.isAnimating || this.isDragging) return;
     const card = document.querySelector(this.cardSelector + ':not([style*="display: none"])');
     if (!card) return;
+    if (!this.canSwipe(direction, card)) return;
     this.card = card;
     if (direction === 'up') {
       this.currentX = 0;

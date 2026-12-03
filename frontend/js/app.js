@@ -2,7 +2,11 @@
    SwipeHelp – App State & Navigation
    ===================================================== */
 
-/* ---- Mock Data ---- */
+/* ---- Mock Data (demo mode) ---- */
+function minutesAgo(minutes) {
+  return Date.now() - minutes * 60000;
+}
+
 const MOCK_NEEDS = [
   {
     id: 1,
@@ -11,6 +15,7 @@ const MOCK_NEEDS = [
     location: 'Kumasi',
     category: 'Education',
     story: 'I am a final-year student. I need help covering this term\'s tuition fees so I can sit my upcoming exams.',
+    storyMore: 'My family has paid what they can toward the term, but we could not raise the full amount. I cannot register for the exams while a balance remains. Any amount helps, and it goes directly to the school.',
     amount: 1450,
     goal: 2000,
     donors: 23,
@@ -21,9 +26,9 @@ const MOCK_NEEDS = [
     verifiedHow: 'Requester identity, active enrollment, and official fee obligation were privately confirmed by our review team.',
     payoutTo: 'Verified educational institution (paid directly)',
     recentDonors: [
-      { name: 'Kofi A.', amount: 50, time: 'Just now' },
-      { name: 'Adjoa M.', amount: 150, time: '18 min ago' },
-      { name: 'Mensah B.', amount: 100, time: '1 hr ago' }
+      { name: 'Kofi A.', amount: 50, at: minutesAgo(0) },
+      { name: 'Adjoa M.', amount: 150, at: minutesAgo(18) },
+      { name: 'Mensah B.', amount: 100, at: minutesAgo(60) }
     ],
     deadline: 'Dec 15, 2026',
   },
@@ -34,6 +39,7 @@ const MOCK_NEEDS = [
     location: 'Accra',
     category: 'Utilities',
     story: 'Lost my job three months ago. My electricity has been disconnected and I have two children at home. Any help is deeply appreciated.',
+    storyMore: 'I am looking for work and taking small jobs, but they only cover food. My children do their homework by candlelight. Clearing the overdue bill would let us get reconnected while I get back on my feet.',
     amount: 320,
     goal: 480,
     donors: 7,
@@ -44,8 +50,8 @@ const MOCK_NEEDS = [
     verifiedHow: 'Requester identity and overdue meter balance were privately confirmed against official billing records.',
     payoutTo: 'Verified utility provider (paid directly)',
     recentDonors: [
-      { name: 'Kwame T.', amount: 100, time: '5 min ago' },
-      { name: 'Esi O.', amount: 80, time: '42 min ago' }
+      { name: 'Kwame T.', amount: 100, at: minutesAgo(5) },
+      { name: 'Esi O.', amount: 80, at: minutesAgo(42) }
     ],
     deadline: 'Dec 18, 2026',
   },
@@ -56,6 +62,7 @@ const MOCK_NEEDS = [
     location: 'Tamale',
     category: 'Health',
     story: 'My mother needs an urgent surgical procedure. The clinic requires an upfront deposit before treatment can begin, and we cannot cover it alone.',
+    storyMore: 'Our family has put together what we can, and relatives have helped too, but the deposit is still out of reach. Your contribution goes directly to the clinic so her treatment can be scheduled.',
     amount: 1200,
     goal: 3500,
     donors: 41,
@@ -66,9 +73,9 @@ const MOCK_NEEDS = [
     verifiedHow: 'Requester identity and treatment deposit requirement were privately confirmed with the care provider\'s billing office.',
     payoutTo: 'Verified medical facility (paid directly)',
     recentDonors: [
-      { name: 'Abena S.', amount: 200, time: '2 min ago' },
-      { name: 'Nana Y.', amount: 250, time: '27 min ago' },
-      { name: 'Kojo F.', amount: 100, time: '2 hrs ago' }
+      { name: 'Abena S.', amount: 200, at: minutesAgo(2) },
+      { name: 'Nana Y.', amount: 250, at: minutesAgo(27) },
+      { name: 'Kojo F.', amount: 100, at: minutesAgo(120) }
     ],
     deadline: 'Dec 20, 2026',
   },
@@ -79,6 +86,7 @@ const MOCK_NEEDS = [
     location: 'Tema',
     category: 'Rent',
     story: 'My landlord has given me notice. I am a single father and need GH₵ 900 to avoid eviction this month.',
+    storyMore: 'My working hours were cut this year and I fell behind. I have asked the landlord for more time and can manage the rent again from next month. I only need help getting through December so my children can stay in their home.',
     amount: 450,
     goal: 900,
     donors: 15,
@@ -89,8 +97,8 @@ const MOCK_NEEDS = [
     verifiedHow: 'Tenancy documentation has been submitted and is currently undergoing private identity and landlord confirmation.',
     payoutTo: 'Verified landlord escrow (upon approval)',
     recentDonors: [
-      { name: 'Selorm K.', amount: 50, time: '34 min ago' },
-      { name: 'Ama B.', amount: 100, time: '3 hrs ago' }
+      { name: 'Selorm K.', amount: 50, at: minutesAgo(34) },
+      { name: 'Ama B.', amount: 100, at: minutesAgo(180) }
     ],
     deadline: 'Dec 22, 2026',
   },
@@ -101,6 +109,7 @@ const MOCK_NEEDS = [
     location: 'Cape Coast',
     category: 'Education',
     story: 'My laptop broke down two months before my final year thesis submission. I am a computer science student and cannot complete my coursework without one.',
+    storyMore: 'The repair shop told me the laptop cannot be fixed. I have been sharing a friend\'s computer, but it is not enough to write and test my project. The laptop would be bought directly from the vendor.',
     amount: 800,
     goal: 1800,
     donors: 29,
@@ -111,8 +120,8 @@ const MOCK_NEEDS = [
     verifiedHow: 'Requester identity, student status, and vendor cost estimate were privately confirmed by our review team.',
     payoutTo: 'Approved equipment vendor (paid directly)',
     recentDonors: [
-      { name: 'Daniel K.', amount: 120, time: '15 min ago' },
-      { name: 'Akosua P.', amount: 80, time: '1 hr ago' }
+      { name: 'Daniel K.', amount: 120, at: minutesAgo(15) },
+      { name: 'Akosua P.', amount: 80, at: minutesAgo(60) }
     ],
     deadline: 'Dec 28, 2026',
   },
@@ -122,18 +131,32 @@ const MOCK_NEEDS = [
 const AppState = {
   currentPage:   'page-login',
   user:          null,          // { name, email, role }
-  needsQueue:    [...MOCK_NEEDS],
-  currentNeedIdx: 0,
-  savedNeeds:    [],
+  needs:         Backend.mode === 'demo' ? structuredClone(MOCK_NEEDS) : [],
+  loading:       false,
+  loadError:     '',
+  activeFilter:  'all',
+  skipped:       new Set(),     // ids passed over in the feed
+  saved:         [],            // ids, in the order they were saved
+  savedPassed:   new Set(),     // saved ids passed over during this visit to the saved view
+  contributed:   new Set(),     // ids the user has paid towards
+  lastAction:    null,          // the last skip/save, so it can be undone
   activityLog:   [],
-  contributionAmounts: [20, 50, 100, 200],
 
-  get currentNeed() {
-    return this.needsQueue[this.currentNeedIdx] || null;
-  },
-
-  nextNeed() {
-    this.currentNeedIdx++;
+  /* Back to a signed-out state */
+  reset() {
+    Object.assign(this, {
+      user: null,
+      needs: Backend.mode === 'demo' ? structuredClone(MOCK_NEEDS) : [],
+      loading: false,
+      loadError: '',
+      activeFilter: 'all',
+      skipped: new Set(),
+      saved: [],
+      savedPassed: new Set(),
+      contributed: new Set(),
+      lastAction: null,
+      activityLog: [],
+    });
   },
 
   addToActivity(entry) {
@@ -180,8 +203,20 @@ function showToast(msg, type = 'default') {
 }
 
 /* ---- Helpers ---- */
+/* 'Just now', '18 min ago', '2 hrs ago', '3 days ago' */
+function timeAgo(timestamp) {
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  if (minutes < 1) return 'Just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} ${hours === 1 ? 'hr' : 'hrs'} ago`;
+  const days = Math.floor(hours / 24);
+  return `${days} ${days === 1 ? 'day' : 'days'} ago`;
+}
+
 function formatGHS(n) {
-  return 'GH₵ ' + n.toLocaleString('en-GH');
+  const opts = Number.isInteger(n) ? {} : { minimumFractionDigits: 2, maximumFractionDigits: 2 };
+  return 'GH₵ ' + n.toLocaleString('en-GH', opts);
 }
 
 function pct(raised, goal) {
