@@ -228,6 +228,16 @@ function categoryBadgeClass(cat) {
   return 'badge-' + (map[cat] || 'other');
 }
 
+/* A coloured circle with a donor's initials; the same name always gets the same colour */
+const DONOR_COLOURS = ['#157a52', '#d97706', '#be185d', '#5b21b6', '#0369a1', '#b45309', '#0f766e'];
+function donorAvatar(name) {
+  const clean = String(name || '?').trim();
+  const initials = clean.split(/\s+/).map(w => w[0]).join('').replace(/[^\p{L}\p{N}]/gu, '').slice(0, 2).toUpperCase() || '?';
+  let hash = 0;
+  for (const ch of clean) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return `<span class="donor-avatar" style="--av:${DONOR_COLOURS[hash % DONOR_COLOURS.length]}" aria-hidden="true">${initials}</span>`;
+}
+
 function buildProgressBar(raised, goal) {
   const p = pct(raised, goal);
   const valueText = `${p}% funded; ${formatGHS(raised)} raised of ${formatGHS(goal)} goal`;
@@ -239,7 +249,7 @@ function buildStatsRow(raised, goal, donors) {
   const rem = goal - raised;
   return `
     <div class="stats-row">
-      <span><strong>${p}% complete</strong></span>
+      <span class="stats-pct">${p}% complete</span>
       <span class="stats-donors">${donors} donors</span>
       <span class="stats-remaining">${formatGHS(Math.max(rem, 0))} remaining</span>
     </div>`;

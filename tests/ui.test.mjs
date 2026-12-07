@@ -101,6 +101,9 @@ await test('layout', async () => {
       if (document.documentElement.scrollWidth > ${w}) bad.push('page scrolls sideways');
       document.querySelectorAll('#page-discover *, .desktop-nav *').forEach(e => {
         const r = e.getBoundingClientRect();
+        /* Chips in the sideways-scrolling filter row may sit past the edge; the row itself may not */
+        const row = e.closest('.chip-row');
+        if (row && row !== e && getComputedStyle(row).overflowX === 'auto') return;
         if (r.width && (r.right > ${w} + 1 || r.left < -1)) bad.push('off screen: ' + (e.id || e.className));
       });
       document.querySelectorAll('#page-discover button:not(.read-more-btn), #page-discover .proof-text').forEach(e => {

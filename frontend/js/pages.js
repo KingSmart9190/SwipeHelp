@@ -592,6 +592,7 @@ function buildNeedCard(need) {
   div.className = 'need-card';
   div.setAttribute('aria-labelledby', 'need-card-title');
   div.dataset.id = need.id;
+  div.dataset.category = need.category;
 
   div.innerHTML = `
     <div class="stamp stamp-yes" aria-hidden="true">HELP ♥</div>
@@ -1375,7 +1376,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="aside-supporters-label">Donations to this request</div>
           ${donors.slice(0, 3).map(d => `
             <div class="aside-supporter-row">
-              <span>${escapeHtml(d.name)} <small>· ${timeAgo(d.at)}</small></span>
+              <span class="aside-supporter-who">${donorAvatar(d.name)}<span>${escapeHtml(d.name)} <small>· ${timeAgo(d.at)}</small></span></span>
               <strong>${formatGHS(d.amount)}</strong>
             </div>
           `).join('')}
@@ -1397,7 +1398,7 @@ document.addEventListener('DOMContentLoaded', () => {
       .slice(0, 3);
     list.innerHTML = donations.map(d => `
       <div class="activity-item">
-        <div class="activity-icon" aria-hidden="true">💚</div>
+        ${donorAvatar(d.name)}
         <div class="activity-info">
           <div class="act-title">${escapeHtml(d.title)}</div>
           <div class="act-sub">${escapeHtml(d.name)} · ${timeAgo(d.at)}</div>
