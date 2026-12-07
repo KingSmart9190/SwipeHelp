@@ -267,6 +267,35 @@ await test('after paying', async () => {
   check('activity text is escaped', await evaluate(`!!window.__xss || !!document.querySelector('#activity-list img, #activity-list b')`), false);
 });
 
+/* ---------- Real numbers and clearer cards ---------- */
+await test('real stats', async () => {
+  await load(1440, { app: false });
+  const expected = await evaluate(`(() => { const t = platformStats(MOCK_NEEDS); return [String(t.posted), formatGHSShort(t.raised), String(t.funded), t.verified + '%']; })()`);
+  check('landing shows totals worked out from the requests', [await evaluate(`document.getElementById('landing-stats').hidden`),
+    await evaluate(`['ls-posted', 'ls-raised', 'ls-funded', 'ls-verified'].map(id => document.getElementById(id).textContent)`)], [false, expected]);
+  check('no made-up numbers or claims left', await evaluate(`/2,400\+|1\.2M|8,900|347|thousands|within 24 hours/i.test(document.body.innerText + document.getElementById('modal-register').innerText)`), false);
+  await evaluate(`AppState.user = { name: 'Test U', initials: 'TU' }; navigate('page-discover', { onEnter: renderDiscover })`); await sleep(250);
+  check('sidebar totals are real too', await evaluate(`[document.getElementById('qs-open').textContent, document.getElementById('qs-raised').textContent]`),
+    await evaluate(`(() => { const t = platformStats(AppState.needs); return [String(t.open), formatGHSShort(t.raised)]; })()`));
+});
+
+await test('card progress', async () => {
+  await load();
+  const need = await evaluate(`(() => { const n = AppState.needs[0]; return { name: n.name, left: formatGHS(n.goal - n.amount), donors: n.donors, pct: pct(n.amount, n.goal) }; })()`);
+  check('category has its icon', await evaluate(`document.querySelector('.need-card .badge').textContent.trim()`), '🎓 Education');
+  check('progress in words', [await evaluate(`document.querySelector('.stats-pct').textContent`), await evaluate(`document.querySelector('.need-remaining').textContent`)],
+    [`${need.pct}% funded`, `${need.left} still needed to help ${need.name}`]);
+  check('who has already helped, by the buttons', await evaluate(`document.querySelector('.social-proof').textContent`), `👥 ${need.donors} people have already contributed. Join them.`);
+  check('time left', /^⏰ (\d+ days? left|Last day)$/.test(await evaluate(`document.querySelector('.time-left').textContent`)), true);
+  check('days left counts whole days', await evaluate(`(() => { const d = new Date(); d.setDate(d.getDate() + 3); return [daysLeft(d.toDateString()), daysLeft(new Date().toDateString()), daysLeft('Open until funded')]; })()`), [3, 0, null]);
+  await evaluate(`(() => { const d = new Date(); d.setDate(d.getDate() + 5); AppState.needs[0].deadline = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); renderDiscover(); })()`);
+  check('a week or less is marked urgent', await evaluate(`[document.querySelector('.time-left').textContent, document.querySelector('.time-left').classList.contains('is-urgent')]`), ['⏰ 5 days left', true]);
+  await evaluate(`AppState.needs[0].donors = 0; renderDiscover()`);
+  check('no donors yet: invites the first', await evaluate(`document.querySelector('.social-proof').textContent`), 'Be the first to contribute.');
+  check('community activity starts folded', await evaluate(`document.querySelector('.aside-community').open`), false);
+  check('mobile chips carry icons', await evaluate(`document.querySelector('.chip[data-filter=Education]').textContent`), await evaluate(`'🎓 Education (' + AppState.needs.filter(n => n.category === 'Education').length + ')'`));
+});
+
 /* ---------- Card details ---------- */
 await test('card', async () => {
   await load();
@@ -277,6 +306,9 @@ await test('card', async () => {
   check('Space on Less collapses, card stays', [await story(), await state()], [['More', 'false', true], [0, 0, 'discover']]);
   check('only the story has More', await evaluate(`document.querySelectorAll('.read-more-btn').length`), 1);
 
+  check('document options start folded', await evaluate(`document.querySelector('.proof-collapsible').open`), false);
+  await evaluate(`document.querySelector('.proof-collapsible summary').focus()`); await enter(); await sleep(100);
+  check('Enter opens them, card stays', [await evaluate(`document.querySelector('.proof-collapsible').open`), await state()], [true, [0, 0, 'discover']]);
   await evaluate(`document.querySelector('[data-action=request-access]').focus()`); await enter();
   check('request copy keeps focus', await evaluate(`[document.activeElement.innerText, document.activeElement.getAttribute('aria-disabled')]`), ['Copy requested ✓', 'true']);
   check('download', await evaluate(`(async () => {

@@ -223,6 +223,41 @@ function pct(raised, goal) {
   return Math.min(Math.round((raised / goal) * 100), 100);
 }
 
+const CATEGORY_ICONS = { Education: '🎓', Health: '🏥', Rent: '🏠', Utilities: '💡', Food: '🍲' };
+function categoryIcon(cat) {
+  return CATEGORY_ICONS[cat] || '📌';
+}
+
+/* Whole days from today to a deadline like 'Dec 15, 2026'; null when there is no date */
+function daysLeft(deadline) {
+  if (!deadline || /open/i.test(deadline)) return null;
+  const end = new Date(deadline);
+  if (isNaN(end.getTime())) return null;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  end.setHours(0, 0, 0, 0);
+  return Math.round((end - today) / 86400000);
+}
+
+/* Real totals for the landing page and sidebar, from the requests people can see */
+function platformStats(needs) {
+  const funded = needs.filter(n => n.amount >= n.goal);
+  return {
+    posted:   needs.length,
+    raised:   Math.round(needs.reduce((sum, n) => sum + n.amount, 0) * 100) / 100,
+    funded:   funded.length,
+    open:     needs.filter(n => n.amount < n.goal && (daysLeft(n.deadline) ?? 0) >= 0).length,
+    verified: needs.length ? Math.round(needs.filter(n => n.verified).length / needs.length * 100) : 0,
+  };
+}
+
+/* 'GH₵ 1.2K', 'GH₵ 3.4M' for big totals; exact below 10,000 */
+function formatGHSShort(n) {
+  if (n >= 1e6) return `GH₵ ${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1e4) return `GH₵ ${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
+  return formatGHS(Math.round(n));
+}
+
 function categoryBadgeClass(cat) {
   const map = { Education: 'edu', Health: 'health', Rent: 'rent', Food: 'food' };
   return 'badge-' + (map[cat] || 'other');
@@ -242,16 +277,5 @@ function buildProgressBar(raised, goal) {
   const p = pct(raised, goal);
   const valueText = `${p}% funded; ${formatGHS(raised)} raised of ${formatGHS(goal)} goal`;
   return `<div class="progress-wrap"><div class="progress-bar" role="progressbar" aria-label="Fundraising progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" aria-valuetext="${valueText}" style="width:${p}%"></div></div>`;
-}
-
-function buildStatsRow(raised, goal, donors) {
-  const p   = pct(raised, goal);
-  const rem = goal - raised;
-  return `
-    <div class="stats-row">
-      <span class="stats-pct">${p}% complete</span>
-      <span class="stats-donors">${donors} donors</span>
-      <span class="stats-remaining">${formatGHS(Math.max(rem, 0))} remaining</span>
-    </div>`;
 }
 

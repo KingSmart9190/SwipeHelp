@@ -530,6 +530,60 @@ function initStoryToggle(card) {
   });
 }
 
+/* The document behind the request, as one line; its actions open underneath */
+function buildProofRow(need, proofName, hasDoc, actionsHtml, explainHtml) {
+  const status = hasDoc
+    ? (need.proofUrl || need.ownerId === AppState.user?.id ? 'File ready to download' : `${escapeHtml(need.proofType || 'PDF')} · Preview hidden for privacy`)
+    : 'No document uploaded yet';
+  const info = `
+        <span class="proof-info">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2-2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span class="proof-text">
+            <strong>${escapeHtml(proofName)}</strong>
+            <span>${status}</span>
+          </span>
+        </span>`;
+  if (!actionsHtml && !explainHtml) return `<div class="proof-row"><div class="proof-top">${info}</div></div>`;
+  return `
+    <details class="proof-row proof-collapsible">
+      <summary class="proof-top" data-no-swipe>${info}
+        <span class="proof-toggle">Document options</span>
+      </summary>
+      <div class="proof-body">
+        ${actionsHtml ? `<div class="proof-actions">${actionsHtml}</div>` : ''}
+        ${explainHtml}
+      </div>
+    </details>`;
+}
+
+/* Progress told as what's left and who has already helped */
+function buildProgressStory(need, expired) {
+  const percent   = pct(need.amount, need.goal);
+  const remaining = remainingFor(need);
+  const days      = daysLeft(need.deadline);
+  let time = '';
+  if (!expired && days !== null && remaining > 0) {
+    const label = days === 0 ? 'Last day' : `${days} ${days === 1 ? 'day' : 'days'} left`;
+    time = `<span class="time-left${days <= 7 ? ' is-urgent' : ''}">⏰ ${label}</span>`;
+  }
+  const still = remaining <= 0
+    ? 'Fully funded. Thank you to everyone who gave!'
+    : expired
+      ? `This request closed with ${formatGHS(remaining)} still needed.`
+      : `<strong>${formatGHS(remaining)}</strong> still needed to help ${escapeHtml(need.name)}`;
+  const donors = need.donors || 0;
+  const proof = donors === 0
+    ? 'Be the first to contribute.'
+    : `👥 <strong>${donors} ${donors === 1 ? 'person has' : 'people have'}</strong> already contributed.${remaining > 0 && !expired ? ' Join them.' : ''}`;
+  return `
+    <div class="stats-row">
+      <span class="stats-pct">${percent}% funded</span>
+      ${time}
+    </div>
+    <p class="need-remaining">${still}</p>
+    <p class="social-proof">${proof}</p>`;
+}
+
 function buildNeedCard(need) {
   const bc        = categoryBadgeClass(need.category);
   const proofName = (need.proof || 'Supporting document').replace(/\s+attached$/i, '');
@@ -600,7 +654,7 @@ function buildNeedCard(need) {
     <div class="stamp stamp-save" aria-hidden="true">SAVED</div>
     <div class="card-header">
       <div class="tag-row">
-        <span class="badge ${bc}">${escapeHtml(need.category)}</span>
+        <span class="badge ${bc}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
         ${verifBadge}
         ${expiredBadge}
         ${givenBadge}
@@ -612,25 +666,13 @@ function buildNeedCard(need) {
       <p class="meta">${escapeHtml(need.name)} · ${escapeHtml(need.location)}${deadlineText}</p>
       ${buildStory(need)}
     </div>
-    <div class="proof-row">
-      <div class="proof-top">
-        <div class="proof-info">
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2-2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          <div class="proof-text">
-            <strong>${escapeHtml(proofName)}</strong>
-            <span>${hasDoc ? (need.proofUrl || need.ownerId === AppState.user?.id ? 'File ready to download' : `${escapeHtml(need.proofType || 'PDF')} · Preview hidden for privacy`) : 'No document uploaded yet'}</span>
-          </div>
-        </div>
-        ${proofActionsHtml ? `<div class="proof-actions">${proofActionsHtml}</div>` : ''}
-      </div>
-      ${proofExplainHtml}
-    </div>
+    ${buildProofRow(need, proofName, hasDoc, proofActionsHtml, proofExplainHtml)}
     <div class="amount-row">
       <span class="amount-big">${formatGHS(need.amount)}</span>
-      <span class="amount-goal">of ${formatGHS(need.goal)} goal</span>
+      <span class="amount-goal">raised of ${formatGHS(need.goal)}</span>
     </div>
     ${buildProgressBar(need.amount, need.goal)}
-    ${buildStatsRow(need.amount, need.goal, need.donors)}
+    ${buildProgressStory(need, expired)}
   `;
 
   initStoryToggle(div);
@@ -1256,6 +1298,27 @@ function initChipFilters() {
 }
 
 /* ============================================================
+   LANDING: live totals
+   ============================================================ */
+async function renderLandingStats() {
+  const bar = document.getElementById('landing-stats');
+  if (!bar) return;
+  let needs;
+  try {
+    needs = Backend.mode === 'demo' ? AppState.needs : await Backend.loadNeeds();
+  } catch {
+    return; /* No numbers is better than wrong ones: the bar stays hidden */
+  }
+  if (!needs.length) return;
+  const totals = platformStats(needs);
+  document.getElementById('ls-posted').textContent   = totals.posted.toLocaleString('en-GH');
+  document.getElementById('ls-raised').textContent   = formatGHSShort(totals.raised);
+  document.getElementById('ls-funded').textContent   = totals.funded.toLocaleString('en-GH');
+  document.getElementById('ls-verified').textContent = `${totals.verified}%`;
+  bar.hidden = false;
+}
+
+/* ============================================================
    BOOT
    ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
@@ -1268,6 +1331,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (AppState.user) leaveApp('You have been logged out.');
   });
   document.getElementById('btn-retry')?.addEventListener('click', loadAppData);
+  renderLandingStats();
 
   /* Init auth forms and modal dialog triggers */
   initLogin();
@@ -1417,12 +1481,19 @@ document.addEventListener('DOMContentLoaded', () => {
       if (cat === 'contributed') return contributedIds().length;
       return open.filter(n => n.category === cat).length;
     };
+    /* Real totals in the sidebar, from the requests loaded */
+    const totals = platformStats(AppState.needs);
+    const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setT('qs-open', totals.open);
+    setT('qs-open-meta', `${totals.open} open`);
+    setT('qs-raised', formatGHSShort(totals.raised));
+    setT('qs-funded', totals.funded);
     document.querySelectorAll('[data-count-for]').forEach(el => {
       el.textContent = countFor(el.dataset.countFor);
     });
     document.querySelectorAll('.discover-mobile-filters .chip').forEach(chip => {
       const cat = chip.dataset.filter;
-      const label = { all: 'All', saved: 'Saved', contributed: 'Contributed' }[cat] || cat;
+      const label = { all: 'All', saved: 'Saved', contributed: 'Contributed' }[cat] || `${categoryIcon(cat)} ${cat}`;
       chip.textContent = `${label} (${countFor(cat)})`;
     });
   };

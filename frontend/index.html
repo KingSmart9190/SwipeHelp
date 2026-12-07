@@ -133,15 +133,16 @@
 
 
       <!-- ── Stats Bar ── -->
-      <section class="stats-bar">
+      <!-- Live totals, filled in from the requests on SwipeHelp; hidden until they load -->
+      <section class="stats-bar" id="landing-stats" aria-label="SwipeHelp so far" hidden>
         <div class="stats-inner">
-          <div class="stat-item"><span class="stat-num">2,400+</span><span class="stat-lbl">Needs funded</span></div>
+          <div class="stat-item"><span class="stat-num" id="ls-posted">—</span><span class="stat-lbl">Requests posted</span></div>
           <div class="stat-divider"></div>
-          <div class="stat-item"><span class="stat-num">GH₵ 1.2M</span><span class="stat-lbl">Total raised</span></div>
+          <div class="stat-item"><span class="stat-num" id="ls-raised">—</span><span class="stat-lbl">Raised so far</span></div>
           <div class="stat-divider"></div>
-          <div class="stat-item"><span class="stat-num">8,900</span><span class="stat-lbl">Active donors</span></div>
+          <div class="stat-item"><span class="stat-num" id="ls-funded">—</span><span class="stat-lbl">Fully funded</span></div>
           <div class="stat-divider"></div>
-          <div class="stat-item"><span class="stat-num">94%</span><span class="stat-lbl">Needs verified</span></div>
+          <div class="stat-item"><span class="stat-num" id="ls-verified">—</span><span class="stat-lbl">Verified</span></div>
         </div>
       </section>
 
@@ -158,8 +159,8 @@
               <div class="step-num">01</div>
               <div class="step-icon">📝</div>
               <h3>Post a real need</h3>
-              <p>Upload your expense document — tuition invoice, hospital bill, or utility statement. Our team verifies
-                it within 24 hours.</p>
+              <p>Upload your expense document — tuition invoice, hospital bill, or utility statement. Our Trust Team
+                reviews it and marks it verified.</p>
             </div>
             <div class="step-arrow">
               <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -200,7 +201,7 @@
             <div class="fw-card fw-seeker">
               <div class="fw-emoji">🙏</div>
               <h3>I need help</h3>
-              <p>Post a verified need and reach thousands of donors who genuinely want to help real people — not
+              <p>Post a verified need and reach donors who genuinely want to help real people — not
                 charities.</p>
               <ul class="fw-list">
                 <li>University &amp; school fees</li>
@@ -267,7 +268,7 @@
       <section class="cta-banner">
         <div class="section-inner cta-inner">
           <h2>Ready to make a difference?</h2>
-          <p>Join thousands of Ghanaians helping each other — one swipe at a time.</p>
+          <p>Join Ghanaians helping each other, one swipe at a time.</p>
           <div class="cta-btn-row">
             <button class="btn btn-primary cta-btn" id="cta-donate">Start helping now</button>
             <button class="btn btn-outline cta-btn" id="cta-post">Post a need</button>
@@ -401,7 +402,7 @@
         </div>
 
         <h2 class="modal-title">Create your account</h2>
-        <p class="modal-sub">Join thousands helping each other.</p>
+        <p class="modal-sub">Help someone, or get help, one swipe at a time.</p>
 
         <form id="register-form" novalidate>
           <!-- Role selector -->
@@ -510,31 +511,31 @@
           <div class="sidebar-heading">Browse by category</div>
           <div class="filter-list" role="group" aria-label="Filter needs by category">
             <button class="filter-item active" data-filter="all" aria-pressed="true">
-              <span class="filter-dot" style="background:#157a52;"></span>All needs<span class="filter-count"
+              <span class="filter-icon" aria-hidden="true">🌍</span>All needs<span class="filter-count"
                 data-count-for="all">5</span>
             </button>
             <button class="filter-item" data-filter="Education" aria-pressed="false">
-              <span class="filter-dot" style="background:#d97706;"></span>Education<span class="filter-count"
+              <span class="filter-icon" aria-hidden="true">🎓</span>Education<span class="filter-count"
                 data-count-for="Education">2</span>
             </button>
             <button class="filter-item" data-filter="Health" aria-pressed="false">
-              <span class="filter-dot" style="background:#be185d;"></span>Health<span class="filter-count"
+              <span class="filter-icon" aria-hidden="true">🏥</span>Health<span class="filter-count"
                 data-count-for="Health">1</span>
             </button>
             <button class="filter-item" data-filter="Rent" aria-pressed="false">
-              <span class="filter-dot" style="background:#5b21b6;"></span>Rent<span class="filter-count"
+              <span class="filter-icon" aria-hidden="true">🏠</span>Rent<span class="filter-count"
                 data-count-for="Rent">1</span>
             </button>
             <button class="filter-item" data-filter="Utilities" aria-pressed="false">
-              <span class="filter-dot" style="background:#0369a1;"></span>Utilities<span class="filter-count"
+              <span class="filter-icon" aria-hidden="true">💡</span>Utilities<span class="filter-count"
                 data-count-for="Utilities">1</span>
             </button>
             <button class="filter-item" data-filter="saved" aria-pressed="false">
-              <span class="filter-dot" style="background:#0f766e;"></span>Saved for later<span class="filter-count"
+              <span class="filter-icon" aria-hidden="true">🔖</span>Saved for later<span class="filter-count"
                 data-count-for="saved">0</span>
             </button>
             <button class="filter-item" data-filter="contributed" aria-pressed="false">
-              <span class="filter-dot" style="background:#475569;"></span>Contributed<span class="filter-count"
+              <span class="filter-icon" aria-hidden="true">💚</span>Contributed<span class="filter-count"
                 data-count-for="contributed">0</span>
             </button>
           </div>
@@ -543,7 +544,7 @@
         <div class="sidebar-section sidebar-secondary">
           <details class="sidebar-collapsible">
             <summary class="sidebar-collapse-trigger">
-              <span>Your total impact</span>
+              <span>Your impact</span>
               <span class="sidebar-collapse-meta" id="sidebar-summary-total">GH₵ 0</span>
               <svg class="collapse-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                 stroke-width="2.2" aria-hidden="true">
@@ -558,8 +559,8 @@
 
           <details class="sidebar-collapsible">
             <summary class="sidebar-collapse-trigger">
-              <span>Quick stats</span>
-              <span class="sidebar-collapse-meta">Today</span>
+              <span>Overall</span>
+              <span class="sidebar-collapse-meta" id="qs-open-meta">—</span>
               <svg class="collapse-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                 stroke-width="2.2" aria-hidden="true">
                 <polyline points="6 9 12 15 18 9" />
@@ -567,13 +568,13 @@
             </summary>
             <div class="sidebar-stats-list">
               <div class="sidebar-stat-row">
-                <span>Needs posted today</span><strong>12</strong>
+                <span>Open requests</span><strong id="qs-open">—</strong>
               </div>
               <div class="sidebar-stat-row">
-                <span>Active donors</span><strong>347</strong>
+                <span>Raised so far</span><strong id="qs-raised">—</strong>
               </div>
               <div class="sidebar-stat-row">
-                <span>Fully funded today</span><strong class="stat-highlight">8</strong>
+                <span>Fully funded</span><strong class="stat-highlight" id="qs-funded">—</strong>
               </div>
             </div>
           </details>
@@ -630,7 +631,7 @@
           <button type="button" class="undo-btn" id="btn-undo">Undo</button>
         </p>
 
-        <p class="swipe-hint mobile-only">Swipe ← skip · Swipe → contribute<span class="save-hint"> · Tap <span class="save-action-label">Save for later</span></span></p>
+        <p class="swipe-hint mobile-only">Swipe ← skip · Swipe → contribute<span class="save-hint">&nbsp;· Tap <span class="save-action-label">Save for later</span></span></p>
 
         <div class="desktop-swipe-hint">
           <div class="hint-row">
@@ -674,10 +675,17 @@
           </div>
         </div>
 
-        <div class="aside-panel">
+        <details class="aside-panel aside-community">
+          <summary class="aside-community-toggle">
+            <span>Community activity</span>
+            <svg class="collapse-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2.2" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </summary>
           <div class="aside-recent-heading" id="aside-activity-heading">Donations to other requests</div>
           <div id="aside-activity-list" class="aside-activity-list"></div>
-        </div>
+        </details>
       </aside>
 
       <!-- MOBILE: Bottom nav -->
