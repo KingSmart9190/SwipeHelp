@@ -54,8 +54,12 @@ const enter = () => key('Enter', 'Enter', 13, 0, '\r');
 const tab   = (shift = false) => key('Tab', 'Tab', 9, shift ? 8 : 0);
 const ANIM = 600;
 
-async function load(width = 1440, { app = true } = {}) {
+/* config.js may hold a real project's keys: unless a test brings its own client, force demo
+   mode so the tests never touch a live database */
+const DEMO_CONFIG = `Object.defineProperty(window, 'SWIPEHELP_CONFIG', { configurable: true, get: () => ({ supabaseUrl: '', supabaseAnonKey: '' }), set() {} });`;
+async function load(width = 1440, { app = true, demo = true } = {}) {
   await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 900 });
+  const injected = demo ? (await send('Page.addScriptToEvaluateOnNewDocument', { source: DEMO_CONFIG })).result.identifier : null;
   await send('Page.navigate', { url: pathToFileURL(path.join(root, 'index.html')).href });
   /* Wait for the app's scripts, not 'complete': that also waits for web fonts, which can be slow */
   let ready = false;
@@ -63,7 +67,9 @@ async function load(width = 1440, { app = true } = {}) {
     await sleep(100);
     ready = await evaluate(`document.readyState !== 'loading' && typeof AppState === 'object' && typeof renderDiscover === 'function'`).catch(() => false);
   }
+  if (injected) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier: injected });
   if (!ready) throw new Error('page did not load within 15 s');
+  if (demo && await evaluate(`Backend.mode`) !== 'demo') throw new Error('demo mode was not forced');
   await sleep(150);
   if (app) {
     await evaluate(`AppState.user = { name: 'Test U', initials: 'TU' }; navigate('page-discover', { onEnter: renderDiscover }); 1`);
@@ -338,7 +344,7 @@ async function loadRemote({ signedIn = true, width = 1440 } = {}) {
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__startSignedIn = ${signedIn};\n${fakeClient}`,
   })).result;
-  await load(width, { app: false });
+  await load(width, { app: false, demo: false });
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   await sleep(300);
 }

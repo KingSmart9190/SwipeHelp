@@ -5,6 +5,6 @@
    secret key here.
    Leave both empty to run in demo mode: sample data, nothing saved. */
 window.SWIPEHELP_CONFIG = {
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://akqoknoqljgjhaolxiih.supabase.co',
+  supabaseAnonKey: 'sb_publishable_CRknyGxmA2ypHli3GhvGpw_36MspEG7',
 };
