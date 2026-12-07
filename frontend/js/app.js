@@ -137,7 +137,7 @@ const AppState = {
   activeFilter:  'all',
   skipped:       new Set(),     // ids passed over in the feed
   saved:         [],            // ids, in the order they were saved
-  savedPassed:   new Set(),     // saved ids passed over during this visit to the saved view
+  viewPassed:    new Set(),     // ids passed over during this visit to the Saved or Contributed view
   contributed:   new Set(),     // ids the user has paid towards
   lastAction:    null,          // the last skip/save, so it can be undone
   activityLog:   [],
@@ -152,7 +152,7 @@ const AppState = {
       activeFilter: 'all',
       skipped: new Set(),
       saved: [],
-      savedPassed: new Set(),
+      viewPassed: new Set(),
       contributed: new Set(),
       lastAction: null,
       activityLog: [],

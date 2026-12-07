@@ -483,7 +483,7 @@
 
       <div class="nav-right">
         <button class="nav-post-btn" data-nav="page-post">+ Post a need</button>
-        <button type="button" class="nav-avatar" id="desktop-avatar" title="Profile" aria-label="Log out">KA</button>
+        <button type="button" class="nav-avatar" id="desktop-avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
     </nav>
 
@@ -501,7 +501,7 @@
             <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
           </svg></div>
         <span class="brand-name">SwipeHelp</span>
-        <button type="button" class="avatar" title="Profile" aria-label="Log out">KA</button>
+        <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
       <!-- DESKTOP: Left Sidebar -->
@@ -532,6 +532,10 @@
             <button class="filter-item" data-filter="saved" aria-pressed="false">
               <span class="filter-dot" style="background:#0f766e;"></span>Saved for later<span class="filter-count"
                 data-count-for="saved">0</span>
+            </button>
+            <button class="filter-item" data-filter="contributed" aria-pressed="false">
+              <span class="filter-dot" style="background:#475569;"></span>Contributed<span class="filter-count"
+                data-count-for="contributed">0</span>
             </button>
           </div>
         </div>
@@ -586,6 +590,7 @@
             <button class="chip" data-filter="Rent" aria-pressed="false">Rent (1)</button>
             <button class="chip" data-filter="Utilities" aria-pressed="false">Utilities (1)</button>
             <button class="chip" data-filter="saved" aria-pressed="false">Saved (0)</button>
+            <button class="chip" data-filter="contributed" aria-pressed="false">Contributed (0)</button>
           </div>
         </div>
         <div class="swipe-wrapper" id="swipe-container-wrap">
@@ -625,19 +630,19 @@
           <button type="button" class="undo-btn" id="btn-undo">Undo</button>
         </p>
 
-        <p class="swipe-hint mobile-only">Swipe ← skip · Swipe → contribute · Tap <span class="save-action-label">Save for later</span></p>
+        <p class="swipe-hint mobile-only">Swipe ← skip · Swipe → contribute<span class="save-hint"> · Tap <span class="save-action-label">Save for later</span></span></p>
 
         <div class="desktop-swipe-hint">
           <div class="hint-row">
             <span class="hint-label">Keyboard</span>
             <span><kbd>←</kbd> Skip</span>
-            <span><kbd>Space</kbd> <span class="save-action-label">Save for later</span></span>
+            <span class="save-hint"><kbd>Space</kbd> <span class="save-action-label">Save for later</span></span>
             <span><kbd>→</kbd> Contribute</span>
           </div>
           <div class="hint-row hint-mouse">
             <span class="hint-label">Drag card</span>
             <span>Left: Skip</span>
-            <span>Up: <span class="save-action-label">Save for later</span></span>
+            <span class="save-hint">Up: <span class="save-action-label">Save for later</span></span>
             <span>Right: Contribute</span>
           </div>
           <div class="hint-row hint-touch">
@@ -885,6 +890,55 @@
     </div><!-- /page-pay -->
 
 
+    <!-- PAGE: PROFILE -->
+    <div id="page-profile" class="page app-page">
+
+      <div class="topbar mobile-only">
+        <button class="back-btn" data-back="page-discover" aria-label="Go back">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+        <h2>Profile</h2>
+      </div>
+
+      <div class="desktop-page-header">
+        <button class="back-btn" data-back="page-discover" aria-label="Go back">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+        </button>
+        <h2>Profile</h2>
+      </div>
+
+      <div class="scroll-area">
+        <section class="profile-card" aria-labelledby="profile-name">
+          <div class="profile-avatar" id="profile-avatar" aria-hidden="true">KA</div>
+          <div class="profile-id">
+            <h3 id="profile-name">Your name</h3>
+            <p class="profile-email" id="profile-email"></p>
+            <span class="profile-role" id="profile-role"></span>
+          </div>
+        </section>
+
+        <div class="stat-cards profile-stats" id="profile-stats"></div>
+
+        <section class="profile-section" aria-labelledby="profile-requests-title">
+          <h3 class="section-title" id="profile-requests-title">Your requests</h3>
+          <div id="profile-requests"></div>
+        </section>
+
+        <section class="profile-section" aria-labelledby="profile-account-title">
+          <h3 class="section-title" id="profile-account-title">Account</h3>
+          <div class="profile-account">
+            <p>Logging out ends your session on this device. Your saved requests and contributions stay in your account.</p>
+            <button type="button" class="btn btn-logout" id="btn-logout">Log out</button>
+          </div>
+        </section>
+      </div>
+    </div><!-- /page-profile -->
+
+
     <!-- PAGE: ACTIVITY -->
     <div id="page-activity" class="page app-page">
 
@@ -893,12 +947,12 @@
             <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
           </svg></div>
         <span class="brand-name">My Impact</span>
-        <button type="button" class="avatar" aria-label="Log out">KA</button>
+        <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
       <div class="activity-desktop-header">
         <h2>My Impact</h2>
-        <button type="button" class="avatar" style="width:42px;height:42px;" aria-label="Log out">KA</button>
+        <button type="button" class="avatar" style="width:42px;height:42px;" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
       <div class="scroll-area">
