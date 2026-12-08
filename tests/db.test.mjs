@@ -127,6 +127,59 @@ check('rejected needs leave the public feed', (await as('anon', `select count(*)
 check('but the owner still sees theirs', (await as(ama, `select verification_status from needs where id = $1`, [posted.id]))[0].verification_status, 'rejected');
 check('nobody can give to a rejected need', await attempt(kofi, `select contribute($1, 10, 'momo')`, [posted.id]), 'This request is no longer available.');
 
+/* ---------- verification checks ---------- */
+const checksOf = async id => (await admin(`select identity_checked as i, document_checked as d, payee_checked as p from needs where id = $1`, [id]))[0];
+check('the verified samples have all three checks', await checksOf(school), { i: true, d: true, p: true });
+const bus = (await as(kofi, `insert into needs (title, category, story, goal) values ('Bus fare', 'Other', 'Interview trip.', 80) returning id`))[0].id;
+check('a new need starts with no checks', await checksOf(bus), { i: false, d: false, p: false });
+check('posters cannot tick checks when posting',
+  denied(await attempt(kofi, `insert into needs (title, category, story, goal, identity_checked) values ('x', 'Rent', 'y', 10, true)`)), true);
+check('owners cannot tick their own checks', denied(await attempt(kofi, `update needs set payee_checked = true where id = $1`, [bus])), true);
+check('only the Trust Team sets checks', await attempt(kofi, `select set_need_checks($1, true, null, null)`, [bus]), 'Only the Trust Team can verify needs.');
+check('visitors cannot call it', denied(await attempt('anon', `select set_need_checks($1, true, null, null)`, [bus])), true);
+await as(trust, `select set_need_checks($1, p_identity => true)`, [bus]);
+check('the Trust Team ticks one check, leaving the others', await checksOf(bus), { i: true, d: false, p: false });
+check('no document, nothing to check', await attempt(trust, `select set_need_checks($1, null, true, null)`, [bus]), 'This request has no document to check.');
+await as(trust, `select set_need_checks($1, false, null, true)`, [bus]);
+check('and can untick one', await checksOf(bus), { i: false, d: false, p: true });
+check('unknown request', await attempt(trust, `select set_need_checks(999999, true)`), 'That need does not exist.');
+check('everyone can read the checks', (await as('anon', `select payee_checked from needs where id = $1`, [bus]))[0].payee_checked, true);
+await as(kofi, `delete from needs where id = $1`, [bus]);
+
+/* ---------- Trust Team review rules ---------- */
+const statusOf = async id => (await admin(`select verification_status as s, verified_by as by from needs where id = $1`, [id]))[0];
+const pendingNeed = (await admin(`select id from needs where verification_status = 'pending' and owner_id is null limit 1`))[0].id;
+check('a request cannot be verified until all three checks are ticked',
+  await attempt(trust, `select set_need_verification($1, 'verified')`, [pendingNeed]), 'Tick all three checks before verifying.');
+check('setting a check returns the status',
+  (await as(trust, `select set_need_checks($1, p_document => true) as s`, [pendingNeed]))[0].s, 'pending');
+await as(trust, `select set_need_checks($1, p_payee => true)`, [pendingNeed]);
+check('with all three ticked it can be verified',
+  await attempt(trust, `select set_need_verification($1, 'verified', 'All confirmed.')`, [pendingNeed]), 'ok');
+check('and shows as verified by the Trust Team', await statusOf(pendingNeed), { s: 'verified', by: 'SwipeHelp Trust Team' });
+check('unticking a check on a verified request sends it back to pending',
+  (await as(trust, `select set_need_checks($1, p_payee => false) as s`, [pendingNeed]))[0].s, 'pending');
+check('with no reviewer named', await statusOf(pendingNeed), { s: 'pending', by: null });
+check('re-ticking does not verify it again by itself',
+  (await as(trust, `select set_need_checks($1, p_payee => true) as s`, [pendingNeed]))[0].s, 'pending');
+check('rejecting needs no checks', await attempt(trust, `select set_need_verification($1, 'rejected', 'Landlord could not be reached.')`, [pendingNeed]), 'ok');
+check('the Trust Team still sees rejected requests', (await as(trust, `select count(*)::int as n from needs where id = $1`, [pendingNeed]))[0].n, 1);
+check('the Trust Team reads posters full names',
+  (await as(trust, `select p.full_name from needs n join profiles p on p.id = n.owner_id where n.id = $1`, [posted.id]))[0]?.full_name, 'Ama  Mensah');
+check('other users cannot', (await as(kofi, `select p.full_name from needs n join profiles p on p.id = n.owner_id where n.id = $1`, [posted.id])).length, 0);
+await as(trust, `select set_need_verification($1, 'pending', 'Back in the queue.')`, [pendingNeed]);
+
+/* ---------- reviewer accounts ---------- */
+check('Trust Team accounts cannot post requests',
+  await attempt(trust, `insert into needs (title, category, story, goal) values ('x', 'Rent', 'y', 10)`), "Trust Team accounts can't post requests.");
+check('or contribute', await attempt(trust, `select contribute($1, 10, 'momo')`, [pendingNeed]), "Trust Team accounts can't contribute.");
+const reviewer2 = await createUser('reviewer2@example.com', 'Esi Owusu');
+const ownNeed = (await as(reviewer2, `insert into needs (title, category, story, goal, proof_name) values ('Own fees', 'Education', 'Posted before joining.', 50, 'fees.pdf') returning id`))[0].id;
+await admin(`update profiles set is_trust_team = true where id = $1`, [reviewer2]);
+check('nobody ticks checks on their own request', await attempt(reviewer2, `select set_need_checks($1, true)`, [ownNeed]), "You can't review your own request.");
+check('or verifies it', await attempt(reviewer2, `select set_need_verification($1, 'rejected', 'x')`, [ownNeed]), "You can't review your own request.");
+check('another reviewer can', await attempt(trust, `select set_need_checks($1, true)`, [ownNeed]), 'ok');
+
 /* ---------- contributions ---------- */
 const before = await need(electricity);
 check('visitors cannot contribute', denied(await attempt('anon', `select contribute($1, 10, 'momo')`, [electricity])), true);

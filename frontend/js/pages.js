@@ -215,6 +215,7 @@ async function loadAppData() {
 
 function leaveApp(message) {
   AppState.reset();
+  updateAvatar();
   setFilter('all');
   if (window._updateSidebarImpact) window._updateSidebarImpact();
   navigate('page-landing');
@@ -473,6 +474,7 @@ function downloadProofSummary(need) {
     `Direct payout to: ${need.payoutTo || 'Verified institution'}`,
     `Document on file: ${need.proof} (${need.proofType || 'File'})`,
     `Verification status: ${need.verified ? 'Verified' : 'Pending review'}`,
+    ...VERIFICATION_CHECKS.map(([key, done, pending]) => `  ${need.checks?.[key] ? '[x] ' + done : '[ ] ' + pending}`),
     `Reviewed by: ${need.verifiedBy || 'SwipeHelp Trust Team'}`,
     `Review scope: ${need.verifiedHow || 'Private identity and documentation check'}`,
     '',
@@ -584,6 +586,21 @@ function buildProgressStory(need, expired) {
     <p class="social-proof">${proof}</p>`;
 }
 
+/* The Trust Team's three checks, shown as chips on each card: [key, done label, pending label] */
+const VERIFICATION_CHECKS = [
+  ['identity', 'ID checked', 'ID check pending'],
+  ['document', 'Document checked', 'Document check pending'],
+  ['payee', 'Payee confirmed', 'Payee check pending'],
+];
+
+function buildCheckChips(need) {
+  const checks = need.checks || {};
+  const items = VERIFICATION_CHECKS.map(([key, done, pending]) => checks[key]
+    ? `<li class="check-chip is-done" data-check="${key}"><span aria-hidden="true">✓</span> ${done}</li>`
+    : `<li class="check-chip" data-check="${key}"><span aria-hidden="true">○</span> ${pending}</li>`).join('');
+  return `<ul class="check-chips" aria-label="Verification checks">${items}</ul>`;
+}
+
 function buildNeedCard(need) {
   const bc        = categoryBadgeClass(need.category);
   const proofName = (need.proof || 'Supporting document').replace(/\s+attached$/i, '');
@@ -591,7 +608,7 @@ function buildNeedCard(need) {
   const expired   = isNeedExpired(need.deadline);
 
   const verifBadge = need.verified
-    ? '<span class="verif-pill">✔ Identity and need verified</span>'
+    ? '<span class="verif-pill">✔ Verified</span>'
     : '<span class="verif-pill verif-pill-pending">⏳ Verification pending</span>';
 
   const expiredBadge = expired
@@ -659,6 +676,7 @@ function buildNeedCard(need) {
         ${expiredBadge}
         ${givenBadge}
       </div>
+      ${buildCheckChips(need)}
       <div class="verif-explainer ${need.verified ? '' : 'is-pending'}">
         <strong>${verifBy}:</strong> ${verifHow}
       </div>
@@ -1226,8 +1244,25 @@ function renderProfile() {
   setT('profile-avatar', user.initials || 'U');
   setT('profile-name', user.name || 'You');
   setT('profile-email', user.email || '');
-  setT('profile-role', ROLE_LABELS[user.role] || '');
-  document.getElementById('profile-role').hidden = !ROLE_LABELS[user.role];
+  const roleLabel = user.isTrustTeam ? 'Trust Team reviewer' : ROLE_LABELS[user.role] || '';
+  setT('profile-role', roleLabel);
+  document.getElementById('profile-role').hidden = !roleLabel;
+
+  if (user.isTrustTeam) {
+    const review = AppState.review;
+    const count = status => (review ? review.filter(n => status === 'all' || reviewStatus(n) === status).length : '–');
+    document.getElementById('profile-stats').innerHTML = [
+      ['Waiting for review', count('pending')],
+      ['Verified', count('verified')],
+      ['Rejected', count('rejected')],
+      ['All requests', count('all')],
+    ].map(([label, value]) => `
+      <div class="stat-card">
+        <div class="stat-label">${label}</div>
+        <div class="stat-value">${value}</div>
+      </div>`).join('');
+    return;
+  }
 
   const { total, helped } = donationStats();
   const mine = AppState.needs.filter(n => n.ownerId && n.ownerId === user.id);
@@ -1265,13 +1300,298 @@ function renderProfile() {
 }
 
 /* ============================================================
+   TRUST TEAM REVIEW
+   ============================================================ */
+/* The three checks, as the reviewer sees them: [key, label, what it means] */
+const REVIEW_CHECKS = [
+  ['identity', 'ID checked', 'The person asking is who they say they are.'],
+  ['document', 'Document checked', 'The bill, invoice or receipt is genuine and matches the request.'],
+  ['payee', 'Payee confirmed', 'The school, hospital, landlord or provider to be paid is real.'],
+];
+const REVIEW_STATUS_LABELS = { pending: 'Pending', verified: 'Verified', rejected: 'Rejected' };
+const REVIEW_EMPTY = {
+  pending:  'Nothing is waiting for review.',
+  verified: 'No verified requests yet.',
+  rejected: 'No rejected requests.',
+  all:      'No requests yet.',
+};
+const REVIEW_SAVED = {
+  verified: 'Marked verified.',
+  rejected: 'Rejected. It no longer shows in the feed.',
+  pending:  'Moved back to pending.',
+};
+
+function reviewStatus(need) {
+  return need.status || (need.verified ? 'verified' : 'pending');
+}
+
+function hasDocument(need) {
+  return !!need.proof && !/^no document/i.test(need.proof);
+}
+
+function allChecked(need) {
+  return REVIEW_CHECKS.every(([key]) => need.checks?.[key]);
+}
+
+async function renderReview() {
+  updateAvatar();
+  const list = document.getElementById('review-list');
+  const tabs = document.getElementById('review-tabs');
+  if (!AppState.user?.isTrustTeam) {
+    tabs.hidden = true;
+    list.innerHTML = '<div class="profile-empty"><p>This page is for the SwipeHelp Trust Team.</p></div>';
+    return;
+  }
+  tabs.hidden = false;
+
+  if (Backend.mode === 'demo') {
+    /* The feed's own requests, plus any rejected here (which leave the feed) */
+    const rejected = (AppState.review || []).filter(n => reviewStatus(n) === 'rejected');
+    AppState.review = [...AppState.needs, ...rejected];
+    drawReviewList();
+    return;
+  }
+
+  list.innerHTML = '<p class="review-empty">Loading requests…</p>';
+  try {
+    AppState.review = await Backend.loadReviewQueue();
+  } catch (err) {
+    list.innerHTML = `
+      <div class="profile-empty">
+        <p>${escapeHtml(err.message)}</p>
+        <button type="button" class="btn btn-outline" data-review-retry>Try again</button>
+      </div>`;
+    list.querySelector('[data-review-retry]').addEventListener('click', renderReview);
+    return;
+  }
+  if (AppState.currentPage === 'page-review') drawReviewList();
+}
+
+function drawReviewList() {
+  const all = AppState.review || [];
+  const filter = AppState.reviewFilter;
+  const counts = { all: all.length, pending: 0, verified: 0, rejected: 0 };
+  all.forEach(n => { counts[reviewStatus(n)]++; });
+  document.querySelectorAll('[data-review-filter]').forEach(tab => {
+    const f = tab.dataset.reviewFilter;
+    tab.setAttribute('aria-pressed', String(f === filter));
+    tab.querySelector('.review-count').textContent = `(${counts[f]})`;
+  });
+
+  const shown = filter === 'all' ? all : all.filter(n => reviewStatus(n) === filter);
+  const list = document.getElementById('review-list');
+  list.innerHTML = '';
+  if (!shown.length) {
+    list.innerHTML = `<p class="review-empty">${REVIEW_EMPTY[filter]}</p>`;
+    return;
+  }
+  shown.forEach(n => list.appendChild(buildReviewItem(n)));
+}
+
+/* Redraw after a change, keeping keyboard focus where the reviewer was. If the request moved to
+   another tab, focus goes to the one that took its place. */
+function redrawReview(needId, selector) {
+  const before = [...document.querySelectorAll('#review-list .review-item')];
+  const index = before.findIndex(el => el.dataset.id === String(needId));
+  drawReviewList();
+  const same = document.querySelector(`#review-list .review-item[data-id="${needId}"]`);
+  if (same) {
+    ((selector && same.querySelector(selector)) || same).focus();
+    return;
+  }
+  const items = document.querySelectorAll('#review-list .review-item');
+  const next = items[Math.min(index, items.length - 1)];
+  (next || document.querySelector('[data-review-filter][aria-pressed="true"]'))?.focus();
+}
+
+function buildReviewItem(need) {
+  const status  = reviewStatus(need);
+  const doc     = hasDocument(need);
+  const ready   = allChecked(need);
+  const id      = `review-${need.id}`;
+  const note    = AppState.reviewDrafts.get(need.id) ?? need.verifiedHow ?? '';
+  const who     = need.ownerName && need.ownerName !== need.name ? `${need.ownerName} (shown as ${need.name})` : need.name;
+  const posted  = need.createdAt
+    ? ` · Posted ${new Date(need.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+    : '';
+  const docName = (need.proof || '').replace(/\s+attached$/i, '');
+
+  let docHtml = '<span>No document attached. It can\'t be verified until one is added.</span>';
+  if (doc) {
+    const file = `<span>📄 ${escapeHtml(docName)}${need.proofType ? ` · ${escapeHtml(need.proofType)}` : ''}</span>`;
+    if (need.proofUrl) {
+      docHtml = `${file}<a class="proof-action-btn" href="${need.proofUrl}" download="${escapeHtml(need.proofFileName || 'supporting-document')}">Download document</a>`;
+    } else if (need.proofPath) {
+      docHtml = `${file}<button type="button" class="proof-action-btn" data-review-download>Download document</button>`;
+    } else {
+      docHtml = `${file}<span class="review-doc-note">Only the file name is on record; no file was uploaded.</span>`;
+    }
+  }
+
+  const checksHtml = REVIEW_CHECKS.map(([key, label, help]) => {
+    const off = key === 'document' && !doc;
+    return `
+      <label class="review-check${off ? ' is-off' : ''}">
+        <input type="checkbox" data-check="${key}" ${need.checks?.[key] ? 'checked' : ''} ${off ? 'disabled' : ''} aria-describedby="${id}-${key}-help">
+        <span><strong>${label}</strong><small id="${id}-${key}-help">${off ? 'Needs a document first.' : help}</small></span>
+      </label>`;
+  }).join('');
+
+  const showHint = status !== 'verified' && !ready;
+  const actions = [
+    status !== 'verified' && `<button type="button" class="btn btn-primary" data-review-status="verified" ${ready ? '' : `disabled aria-describedby="${id}-hint"`}>Mark verified</button>`,
+    status !== 'rejected' && '<button type="button" class="btn btn-reject" data-review-status="rejected">Reject</button>',
+    status !== 'pending' && '<button type="button" class="btn btn-outline" data-review-status="pending">Back to pending</button>',
+  ].filter(Boolean).join('');
+
+  const el = document.createElement('article');
+  el.className = `review-item is-${status}`;
+  el.dataset.id = need.id;
+  el.tabIndex = -1;
+  el.setAttribute('aria-labelledby', `${id}-title`);
+  el.innerHTML = `
+    <div class="review-head">
+      <span class="badge ${categoryBadgeClass(need.category)}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
+      <span class="review-status status-${status}">${REVIEW_STATUS_LABELS[status]}</span>
+    </div>
+    <h3 id="${id}-title">${escapeHtml(need.title)}</h3>
+    <p class="meta">${escapeHtml(who)} · ${escapeHtml(need.location)}${posted}</p>
+    <p class="review-facts">Goal ${formatGHS(need.goal)} · ${formatGHS(need.amount)} raised · Pays: ${escapeHtml(need.payoutTo || 'Not set')}</p>
+    <details class="review-story">
+      <summary>Read the story</summary>
+      <p>${escapeHtml(need.story)}</p>
+      ${need.storyMore ? `<p>${escapeHtml(need.storyMore)}</p>` : ''}
+    </details>
+    <div class="review-doc">${docHtml}</div>
+    <fieldset class="review-checks">
+      <legend>Checks</legend>
+      ${checksHtml}
+    </fieldset>
+    <label class="review-note-label" for="${id}-note">Note shown to donors <span>(required to reject)</span></label>
+    <textarea id="${id}-note" class="review-note" rows="2" maxlength="500"
+      placeholder="e.g. Identity and the fee invoice were confirmed with the school.">${escapeHtml(note)}</textarea>
+    <div class="review-actions">${actions}</div>
+    ${showHint ? `<p class="review-hint" id="${id}-hint">Tick all three checks to verify.</p>` : ''}`;
+
+  el.querySelector('.review-note').addEventListener('input', e => AppState.reviewDrafts.set(need.id, e.target.value));
+  el.querySelector('[data-review-download]')?.addEventListener('click', async () => {
+    try {
+      window.location.href = await Backend.proofDownloadUrl(need.proofPath, need.proofFileName);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+  el.querySelectorAll('[data-check]').forEach(box => {
+    box.addEventListener('change', () => saveReviewCheck(need, box.dataset.check, box.checked));
+  });
+  el.querySelectorAll('[data-review-status]').forEach(btn => {
+    btn.addEventListener('click', () => saveReviewStatus(need, btn.dataset.reviewStatus, btn));
+  });
+  return el;
+}
+
+function applyReviewStatus(need, status, note) {
+  need.status      = status;
+  need.verified    = status === 'verified';
+  need.verifiedBy  = status === 'pending' ? 'Pending review' : 'SwipeHelp Trust Team';
+  need.verifiedHow = note || undefined;
+}
+
+/* Keep the swipe feed in step: rejected requests leave it, others show the new checks and status */
+function syncFeedNeed(need) {
+  const i = AppState.needs.findIndex(n => n.id === need.id);
+  if (reviewStatus(need) === 'rejected') {
+    if (i >= 0) AppState.needs.splice(i, 1);
+  } else if (i >= 0) {
+    Object.assign(AppState.needs[i], {
+      status: need.status, verified: need.verified, verifiedBy: need.verifiedBy,
+      verifiedHow: need.verifiedHow, checks: { ...need.checks },
+    });
+  } else {
+    AppState.needs.push(Backend.mode === 'demo' ? need : { ...need });
+  }
+}
+
+async function saveReviewCheck(need, key, checked) {
+  const before = { ...need.checks };
+  const wasVerified = reviewStatus(need) === 'verified';
+  need.checks = { ...need.checks, [key]: checked };
+  let status;
+  try {
+    status = await Backend.setNeedChecks(need.id, { [key]: checked });
+  } catch (err) {
+    need.checks = before;
+    redrawReview(need.id, `[data-check="${key}"]`);
+    showToast(err.message, 'error');
+    return;
+  }
+  /* The database sends a verified request back to pending when a check is unticked; demo mode does the same */
+  status ||= wasVerified && !allChecked(need) ? 'pending' : reviewStatus(need);
+  if (status !== reviewStatus(need)) {
+    applyReviewStatus(need, status, need.verifiedHow);
+    showToast('Back to pending: a check was unticked.');
+  }
+  syncFeedNeed(need);
+  redrawReview(need.id, `[data-check="${key}"]`);
+}
+
+async function saveReviewStatus(need, status, button) {
+  const noteBox = document.getElementById(`review-${need.id}-note`);
+  const note = noteBox.value.trim();
+  if (status === 'rejected' && !note) {
+    showToast('Add a note saying why before rejecting.', 'error');
+    noteBox.focus();
+    return;
+  }
+  setBusy(button, true, 'Saving…');
+  try {
+    await Backend.setNeedStatus(need.id, status, note);
+  } catch (err) {
+    setBusy(button, false);
+    showToast(err.message, 'error');
+    return;
+  }
+  AppState.reviewDrafts.delete(need.id);
+  applyReviewStatus(need, status, note);
+  syncFeedNeed(need);
+  showToast(REVIEW_SAVED[status], 'success');
+  redrawReview(need.id);
+}
+
+function initReviewTabs() {
+  document.querySelectorAll('[data-review-filter]').forEach(tab => {
+    tab.addEventListener('click', () => {
+      AppState.reviewFilter = tab.dataset.reviewFilter;
+      drawReviewList();
+    });
+  });
+}
+
+/* ============================================================
    AVATAR
    ============================================================ */
 function updateAvatar() {
   document.querySelectorAll('.avatar, .nav-avatar').forEach(el => {
     el.textContent = AppState.user?.initials || 'U';
   });
+  /* Trust Team accounts get the reviewer mode: its own look, and no giving or posting */
+  const trustTeam = !!AppState.user?.isTrustTeam;
+  document.body.classList.toggle('role-reviewer', trustTeam);
+  document.getElementById('dnav-review').hidden = !trustTeam;
+  document.getElementById('profile-trust').hidden = !trustTeam;
+  document.getElementById('profile-requests-section').hidden = trustTeam;
+  document.querySelector('.desktop-nav .nav-logo').setAttribute('aria-label',
+    trustTeam ? 'SwipeHelp, go to the review queue' : 'SwipeHelp, go to Discover');
 }
+
+/* What to draw when each page opens from a link or back button */
+const PAGE_ENTER = {
+  'page-discover': renderDiscover,
+  'page-post':     initPostNeed,
+  'page-activity': renderActivity,
+  'page-profile':  renderProfile,
+  'page-review':   renderReview,
+};
 
 /* ============================================================
    CATEGORY FILTER CHIPS
@@ -1355,8 +1675,7 @@ document.addEventListener('DOMContentLoaded', () => {
   /* Back buttons */
   document.querySelectorAll('[data-back]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const target = btn.dataset.back;
-      navigate(target, { onEnter: target === 'page-discover' ? renderDiscover : undefined });
+      navigate(btn.dataset.back, { onEnter: PAGE_ENTER[btn.dataset.back] });
     });
   });
 
@@ -1364,16 +1683,13 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('[data-nav]').forEach(link => {
     link.addEventListener('click', (e) => {
       e.preventDefault();
-      const target = link.dataset.nav;
-      if (target === 'page-discover') navigate(target, { onEnter: renderDiscover });
-      else if (target === 'page-post')     navigate(target, { onEnter: initPostNeed });
-      else if (target === 'page-activity') navigate(target, { onEnter: renderActivity });
-      else if (target === 'page-profile')  navigate(target, { onEnter: renderProfile });
+      navigate(link.dataset.nav, { onEnter: PAGE_ENTER[link.dataset.nav] });
     });
   });
 
   /* Pay page static init */
   initPayPage();
+  initReviewTabs();
 
   /* ---- Desktop nav active state ---- */
   const originalNavigate = window._navigateOrig || navigate;

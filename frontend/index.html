@@ -236,28 +236,28 @@
         <div class="section-inner">
           <p class="section-label">Safety first</p>
           <h2 class="section-heading" style="color:#fff;">Built on verified trust</h2>
-          <p class="section-sub" style="color:rgba(255,255,255,0.75);">Every need goes through three layers of
-            verification, and every card shows its verification status.</p>
+          <p class="section-sub" style="color:rgba(255,255,255,0.75);">Our Trust Team runs three checks on every
+            request, and each card shows which ones are done.</p>
           <div class="trust-grid">
             <div class="trust-card">
               <div class="trust-icon">🪪</div>
-              <h4>Verified Identity</h4>
-              <p>Government ID + phone number required for every poster on the platform.</p>
+              <h4>ID Checked</h4>
+              <p>We confirm the person asking for help is who they say they are.</p>
             </div>
             <div class="trust-card">
               <div class="trust-icon">📄</div>
-              <h4>Verified Need</h4>
-              <p>Utility bills, tuition invoices, and hospital receipts reviewed by our moderation team.</p>
+              <h4>Document Checked</h4>
+              <p>Utility bills, school invoices and hospital receipts are reviewed by our Trust Team.</p>
+            </div>
+            <div class="trust-card">
+              <div class="trust-icon">✅</div>
+              <h4>Payee Confirmed</h4>
+              <p>We confirm the school, hospital, landlord or provider that will be paid.</p>
             </div>
             <div class="trust-card">
               <div class="trust-icon">🏫</div>
               <h4>Direct Payment</h4>
               <p>Money goes straight to the institution — school, hospital, landlord. Never to the individual.</p>
-            </div>
-            <div class="trust-card">
-              <div class="trust-icon">🤝</div>
-              <h4>Community Vouched</h4>
-              <p>Friends and references can vouch for a poster to increase donor confidence.</p>
             </div>
           </div>
         </div>
@@ -456,6 +456,7 @@
           </svg>
         </div>
         <span class="brand">SwipeHelp</span>
+        <span class="staff-tag">Trust Team</span>
       </a>
 
       <div class="nav-links">
@@ -479,6 +480,13 @@
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
           </svg>
           My Activity
+        </a>
+        <a href="#review" data-nav="page-review" id="dnav-review" hidden>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <polyline points="9 12 11 14 15 10" />
+          </svg>
+          Review queue
         </a>
       </div>
 
@@ -931,9 +939,18 @@
 
         <div class="stat-cards profile-stats" id="profile-stats"></div>
 
-        <section class="profile-section" aria-labelledby="profile-requests-title">
+        <section class="profile-section" id="profile-requests-section" aria-labelledby="profile-requests-title">
           <h3 class="section-title" id="profile-requests-title">Your requests</h3>
           <div id="profile-requests"></div>
+        </section>
+
+        <section class="profile-section" id="profile-trust" aria-labelledby="profile-trust-title" hidden>
+          <h3 class="section-title" id="profile-trust-title">Trust Team</h3>
+          <div class="profile-account">
+            <p>This is a Trust Team account. Reviewers don't post requests or contribute, so nobody reviews a
+              request they have a stake in. To give, use a personal account.</p>
+            <button type="button" class="btn btn-primary" data-nav="page-review">Open review queue</button>
+          </div>
         </section>
 
         <section class="profile-section" aria-labelledby="profile-account-title">
@@ -945,6 +962,36 @@
         </section>
       </div>
     </div><!-- /page-profile -->
+
+
+    <!-- PAGE: TRUST TEAM REVIEW (Trust Team members only) -->
+    <div id="page-review" class="page app-page">
+
+      <!-- The reviewer's home page: no back button, the avatar opens the profile -->
+      <div class="topbar mobile-only review-topbar">
+        <div class="logo-mark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
+          </svg></div>
+        <h2>Review queue <span class="staff-tag">Trust Team</span></h2>
+        <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
+      </div>
+
+      <div class="desktop-page-header">
+        <h2>Review queue</h2>
+      </div>
+
+      <div class="scroll-area">
+        <p class="review-intro">Tick each check as you finish it. A request can be verified once all three are ticked.
+          The note is shown to donors on the card.</p>
+        <div class="review-tabs" id="review-tabs" role="group" aria-label="Show requests">
+          <button type="button" class="review-tab" data-review-filter="pending" aria-pressed="true">Pending <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="verified" aria-pressed="false">Verified <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="rejected" aria-pressed="false">Rejected <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="all" aria-pressed="false">All <span class="review-count"></span></button>
+        </div>
+        <div id="review-list"></div>
+      </div>
+    </div><!-- /page-review -->
 
 
     <!-- PAGE: ACTIVITY -->

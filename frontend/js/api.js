@@ -18,7 +18,7 @@ const Backend = (() => {
 
   const NEED_COLUMNS = 'id, owner_id, requester_name, title, category, story, story_more, location, goal, '
     + 'amount_raised, donor_count, deadline, payout_to, proof_path, proof_name, proof_type, '
-    + 'verification_status, verified_by, verification_note, created_at';
+    + 'verification_status, verified_by, verification_note, identity_checked, document_checked, payee_checked, created_at';
 
   /* ---------- errors ---------- */
 
@@ -62,6 +62,7 @@ const Backend = (() => {
       name,
       role: profile?.role || authUser.user_metadata?.role || 'donor',
       initials: initialsOf(name),
+      isTrustTeam: !!profile?.is_trust_team,
     };
   }
 
@@ -76,6 +77,8 @@ const Backend = (() => {
     const verified = row.verification_status === 'verified';
     return {
       id:            row.id,
+      status:        row.verification_status,
+      createdAt:     row.created_at ? Date.parse(row.created_at) : undefined,
       ownerId:       row.owner_id,
       title:         row.title,
       name:          row.requester_name,
@@ -93,6 +96,7 @@ const Backend = (() => {
       verified,
       verifiedBy:    verified ? (row.verified_by || 'SwipeHelp Trust Team') : 'Pending review',
       verifiedHow:   row.verification_note || undefined,
+      checks:        { identity: !!row.identity_checked, document: !!row.document_checked, payee: !!row.payee_checked },
       payoutTo:      row.payout_to,
       deadline:      formatDeadline(row.deadline),
       recentDonors:  donations.map(d => ({ name: d.donor_name, amount: Number(d.amount), at: Date.parse(d.created_at) })),
@@ -126,6 +130,10 @@ const Backend = (() => {
     async contribute() { return null; },
     async requestCopy() {},
     async proofDownloadUrl() { return null; },
+    /* Trust Team: demo mode reviews the sample requests in memory */
+    async loadReviewQueue() { return null; },
+    async setNeedChecks() { return null; },
+    async setNeedStatus() {},
     async postNeed({ title, category, goal, story, file }, user) {
       const parts = (user?.name || 'You').trim().split(/\s+/);
       return {
@@ -145,6 +153,7 @@ const Backend = (() => {
         proofUrl:      file ? URL.createObjectURL(file) : null,
         verified:      false,
         verifiedBy:    'Pending review',
+        checks:        { identity: false, document: false, payee: false },
         verifiedHow:   file
           ? 'Document uploaded; awaiting SwipeHelp Trust Team verification.'
           : 'No supporting document attached yet.',
@@ -160,7 +169,7 @@ const Backend = (() => {
   async function userFromSession(session) {
     if (!session) return null;
     const { data: profile, error } = await client
-      .from('profiles').select('full_name, role').eq('id', session.user.id).maybeSingle();
+      .from('profiles').select('full_name, role, is_trust_team').eq('id', session.user.id).maybeSingle();
     failWith(error, 'Could not load your profile.');
     return toUser(session.user, profile);
   }
@@ -292,7 +301,31 @@ const Backend = (() => {
       if (!isDuplicate(error)) failWith(error, 'Could not send your request. Please try again.');
     },
 
-    /* A short-lived download link for the uploader's own document */
+    /* ---------- Trust Team ---------- */
+
+    /* Every request, rejected ones included, with the poster's full name (RLS allows this only
+       for the Trust Team), oldest first so the queue is first come, first served */
+    async loadReviewQueue() {
+      const { data, error } = await client
+        .from('needs').select(`${NEED_COLUMNS}, owner:profiles(full_name)`).order('created_at', { ascending: true });
+      failWith(error, 'Could not load requests for review. Please try again.');
+      return data.map(row => ({ ...toNeed(row), ownerName: row.owner?.full_name || null }));
+    },
+
+    /* Returns the request's status afterwards: unticking a check sends a verified request back to pending */
+    async setNeedChecks(needId, { identity = null, document = null, payee = null }) {
+      const { data, error } = await client.rpc('set_need_checks',
+        { p_need_id: needId, p_identity: identity, p_document: document, p_payee: payee });
+      failWith(error, 'Could not save that check. Please try again.');
+      return data;
+    },
+
+    async setNeedStatus(needId, status, note) {
+      const { error } = await client.rpc('set_need_verification', { p_need_id: needId, p_status: status, p_note: note || null });
+      failWith(error, 'Could not update the request. Please try again.');
+    },
+
+    /* A short-lived download link (the uploader's own document, or any document for the Trust Team) */
     async proofDownloadUrl(path, fileName) {
       const { data, error } = await client.storage.from('proofs').createSignedUrl(path, 60, { download: fileName || true });
       failWith(error, 'Could not open the document. Please try again.');

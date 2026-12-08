@@ -29,13 +29,20 @@ values
    'My working hours were cut this year and I fell behind. I have asked the landlord for more time and can manage the rent again from next month. I only need help getting through December so my children can stay in their home.',
    'Tema', 900, 450, 15, current_date + 21, 'Verified landlord escrow (upon approval)',
    'Tenancy agreement', 'JPG · 420 KB', 'pending', null,
-   'Tenancy documentation has been submitted and is currently undergoing private identity and landlord confirmation.'),
+   'Identity confirmed. The tenancy agreement and landlord are still being checked.'),
   ('Abena S.', 'Laptop for final year project', 'Education',
    'My laptop broke down two months before my final year thesis submission. I am a computer science student and cannot complete my coursework without one.',
    'The repair shop told me the laptop cannot be fixed. I have been sharing a friend''s computer, but it is not enough to write and test my project. The laptop would be bought directly from the vendor.',
    'Cape Coast', 1800, 800, 29, current_date + 27, 'Approved equipment vendor (paid directly)',
    'Equipment quote', 'PDF · 195 KB', 'verified', 'SwipeHelp Trust Team',
    'Requester identity, student status, and vendor cost estimate were privately confirmed by our review team.');
+
+-- The Trust Team's checks on the samples: all three on the verified ones, identity only on the pending one
+update public.needs
+   set identity_checked = true,
+       document_checked = verification_status = 'verified',
+       payee_checked    = verification_status = 'verified'
+ where owner_id is null;
 
 insert into public.contributions (need_id, donor_name, amount, method, created_at)
 select n.id, d.donor_name, d.amount, 'seed', now() - d.ago

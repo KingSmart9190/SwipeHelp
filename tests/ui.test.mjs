@@ -296,6 +296,26 @@ await test('card progress', async () => {
   check('mobile chips carry icons', await evaluate(`document.querySelector('.chip[data-filter=Education]').textContent`), await evaluate(`'🎓 Education (' + AppState.needs.filter(n => n.category === 'Education').length + ')'`));
 });
 
+/* ---------- Verification checks ---------- */
+await test('verification chips', async () => {
+  await load();
+  const chips = () => evaluate(`[...document.querySelectorAll('.need-card .check-chip')].map(c => [c.dataset.check, c.classList.contains('is-done'), c.textContent.trim()])`);
+  check('a verified request shows all three checks done', await chips(),
+    [['identity', true, '✓ ID checked'], ['document', true, '✓ Document checked'], ['payee', true, '✓ Payee confirmed']]);
+  check('its pill says Verified', await evaluate(`document.querySelector('.need-card .verif-pill').textContent`), '✔ Verified');
+  await evaluate(`(() => { const i = AppState.needs.findIndex(n => !n.verified); AppState.needs.unshift(...AppState.needs.splice(i, 1)); renderDiscover(); })()`);
+  check('a pending request shows which checks are still to do', await chips(),
+    [['identity', true, '✓ ID checked'], ['document', false, '○ Document check pending'], ['payee', false, '○ Payee check pending']]);
+  check('the chips are a labelled list', await evaluate(`document.querySelector('.check-chips').getAttribute('aria-label')`), 'Verification checks');
+  check('the verification record lists the checks', await evaluate(`(() => {
+    let text = ''; const blob = window.Blob;
+    window.Blob = function (parts) { text = parts.join(''); return new blob(parts); };
+    try { downloadProofSummary(AppState.needs[0]); } finally { window.Blob = blob; }
+    return text.split(String.fromCharCode(10)).filter(l => l.startsWith('  ['));
+  })()`), ['  [x] ID checked', '  [ ] Document check pending', '  [ ] Payee check pending']);
+  check('the landing page promises no ID-and-phone or vouching', await evaluate(`/Government ID|phone number|vouch/i.test(document.getElementById('trust').textContent)`), false);
+});
+
 /* ---------- Card details ---------- */
 await test('card', async () => {
   await load();
@@ -375,9 +395,9 @@ await test('modals', async () => {
 
 /* ---------- Supabase mode (with the stand-in client from fake-supabase.js) ---------- */
 const fakeClient = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-supabase.js'), 'utf8');
-async function loadRemote({ signedIn = true, width = 1440 } = {}) {
+async function loadRemote({ signedIn = true, width = 1440, trustTeam = false } = {}) {
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.__startSignedIn = ${signedIn};\n${fakeClient}`,
+    source: `window.__startSignedIn = ${signedIn};\nwindow.__trustTeam = ${trustTeam};\n${fakeClient}`,
   })).result;
   await load(width, { app: false, demo: false });
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
@@ -527,6 +547,167 @@ await test('assets', async () => {
   const missing = [...html.matchAll(/(?:src|href|poster)="((?:assets|css|js)\/[^"]+)"/g)].map(m => m[1])
     .filter(p => !fs.existsSync(path.join(root, p)));
   check('every local file the page uses exists', missing, []);
+});
+
+/* ---------- Trust Team review ---------- */
+const reviewItems = () => evaluate(`[...document.querySelectorAll('#review-list .review-item h3')].map(h => h.textContent)`);
+const reviewCounts = () => evaluate(`[...document.querySelectorAll('[data-review-filter]')].map(t => t.textContent.replace(/\\s+/g, ' ').trim())`);
+const reviewItem = title => `[...document.querySelectorAll('#review-list .review-item')].find(el => el.querySelector('h3').textContent === ${JSON.stringify(title)})`;
+const tick = (title, key) => evaluate(`${reviewItem(title)}.querySelector('[data-check=${key}]').click()`);
+const reviewButton = (title, status) => `${reviewItem(title)}.querySelector('[data-review-status=${status}]')`;
+
+await test('trust team: who sees the page', async () => {
+  await load();
+  await evaluate(`updateAvatar()`);
+  check('others have no Review link or profile section',
+    await evaluate(`[document.getElementById('dnav-review').getClientRects().length, document.getElementById('profile-trust').hidden]`), [0, true]);
+  await evaluate(`navigate('page-review', { onEnter: renderReview })`); await sleep(200);
+  check('and the page turns them away', await evaluate(`document.getElementById('review-list').textContent.trim()`), 'This page is for the SwipeHelp Trust Team.');
+  check('without the tabs', await evaluate(`document.getElementById('review-tabs').hidden`), true);
+
+  await evaluate(`AppState.user.isTrustTeam = true; updateAvatar()`);
+  check('the Trust Team gets both', await evaluate(`[document.getElementById('dnav-review').getClientRects().length > 0, document.getElementById('profile-trust').hidden]`), [true, false]);
+  await evaluate(`navigate('page-profile', { onEnter: renderProfile })`); await sleep(100);
+  await evaluate(`document.querySelector('#profile-trust [data-nav=page-review]').click()`); await sleep(200);
+  check('the profile button opens the queue', await evaluate(`AppState.currentPage`), 'page-review');
+  check('logging out hides them again', await evaluate(`leaveApp(); document.getElementById('dnav-review').hidden`), true);
+});
+
+await test('trust team: reviewing in demo mode', async () => {
+  await load();
+  await evaluate(`AppState.user.isTrustTeam = true; navigate('page-review', { onEnter: renderReview })`); await sleep(200);
+  check('opens on the pending queue', [await reviewCounts(), await reviewItems()],
+    [['Pending (1)', 'Verified (4)', 'Rejected (0)', 'All (5)'], ['Rent for December']]);
+  const ticks = () => evaluate(`[...${reviewItem('Rent for December')}.querySelectorAll('[data-check]')].map(c => c.checked)`);
+  check('shows the checks done so far', await ticks(), [true, false, false]);
+  check('Verify waits for all three', [await evaluate(`${reviewButton('Rent for December', 'verified')}.disabled`),
+    await evaluate(`${reviewItem('Rent for December')}.querySelector('.review-hint').textContent`)], [true, 'Tick all three checks to verify.']);
+
+  await tick('Rent for December', 'document'); await sleep(100);
+  check('ticking keeps focus on the box', await evaluate(`document.activeElement.dataset.check`), 'document');
+  check('and updates the card in the feed', await evaluate(`AppState.needs.find(n => n.title === 'Rent for December').checks`), { identity: true, document: true, payee: false });
+  await tick('Rent for December', 'payee'); await sleep(100);
+  check('all three ticked: Verify is ready', [await evaluate(`${reviewButton('Rent for December', 'verified')}.disabled`),
+    await evaluate(`!!${reviewItem('Rent for December')}.querySelector('.review-hint')`)], [false, false]);
+
+  await evaluate(`${reviewItem('Rent for December')}.querySelector('.review-note').value = 'Lease confirmed with the landlord.'; ${reviewItem('Rent for December')}.querySelector('.review-note').dispatchEvent(new Event('input'))`);
+  await evaluate(`${reviewButton('Rent for December', 'verified')}.click()`); await sleep(200);
+  check('verifying moves it out of the queue', [await lastToast(), await evaluate(`document.querySelector('.review-empty').textContent`)],
+    ['Marked verified.', 'Nothing is waiting for review.']);
+  check('the feed card now shows it verified, with the note',
+    await evaluate(`(() => { const n = AppState.needs.find(n => n.title === 'Rent for December'); return [n.verified, n.verifiedBy, n.verifiedHow]; })()`),
+    [true, 'SwipeHelp Trust Team', 'Lease confirmed with the landlord.']);
+
+  await evaluate(`document.querySelector('[data-review-filter=verified]').click()`); await sleep(100);
+  check('the Verified tab lists it', (await reviewItems()).includes('Rent for December'), true);
+  await tick('Rent for December', 'payee'); await sleep(100);
+  check('unticking a check sends it back to pending', [await lastToast(), await evaluate(`AppState.needs.find(n => n.title === 'Rent for December').verified`)],
+    ['Back to pending: a check was unticked.', false]);
+  check('focus moves to the next request', await evaluate(`document.activeElement.classList.contains('review-item')`), true);
+
+  await evaluate(`document.querySelector('[data-review-filter=pending]').click()`); await sleep(100);
+  await evaluate(`${reviewItem('Rent for December')}.querySelector('.review-note').value = ''`);
+  await evaluate(`${reviewButton('Rent for December', 'rejected')}.click()`); await sleep(100);
+  check('rejecting needs a reason', [await lastToast(), await evaluate(`document.activeElement.classList.contains('review-note')`)],
+    ['Add a note saying why before rejecting.', true]);
+  await evaluate(`document.activeElement.value = 'Landlord could not be reached.'`);
+  await evaluate(`${reviewButton('Rent for December', 'rejected')}.click()`); await sleep(100);
+  check('a rejected request leaves the feed', [await lastToast(), await evaluate(`AppState.needs.some(n => n.title === 'Rent for December')`)],
+    ['Rejected. It no longer shows in the feed.', false]);
+  await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
+  check('and is listed under Rejected', [await reviewCounts(), await reviewItems()],
+    [['Pending (0)', 'Verified (4)', 'Rejected (1)', 'All (5)'], ['Rent for December']]);
+  await evaluate(`${reviewButton('Rent for December', 'pending')}.click()`); await sleep(100);
+  check('back to pending returns it to the feed', await evaluate(`AppState.needs.some(n => n.title === 'Rent for December')`), true);
+  await evaluate(`navigate('page-review', { onEnter: renderReview })`); await sleep(100);
+  check('and reopening the page keeps every request', await reviewCounts(), ['Pending (1)', 'Verified (4)', 'Rejected (0)', 'All (5)']);
+});
+
+await test('trust team: page fits', async () => {
+  for (const w of [320, 1440]) {
+    await load(w);
+    await evaluate(`AppState.user.isTrustTeam = true; navigate('page-review', { onEnter: renderReview }); AppState.reviewFilter = 'all'; drawReviewList()`); await sleep(200);
+    check(`review ${w}px fits`, await evaluate(`document.documentElement.scrollWidth <= ${w}`), true);
+  }
+});
+
+await test('supabase: trust team review', async () => {
+  await loadRemote();
+  check('ordinary users get no Review link', await evaluate(`[AppState.user.isTrustTeam, document.getElementById('dnav-review').hidden]`), [false, true]);
+
+  await loadRemote({ trustTeam: true });
+  check('the profile says who is on the Trust Team', await evaluate(`[AppState.user.isTrustTeam, document.getElementById('dnav-review').hidden]`), [true, false]);
+  await evaluate(`document.getElementById('dnav-review').click()`); await sleep(400);
+  check('the queue includes rejected requests', await reviewCounts(), ['Pending (1)', 'Verified (3)', 'Rejected (1)', 'All (5)']);
+  check('with the poster\'s full name', await evaluate(`${reviewItem('Remote pending rent')}.querySelector('.meta').textContent.split(' · ')[0]`), 'Yaw Kwarteng (shown as Yaw K.)');
+
+  await evaluate(`${reviewItem('Remote pending rent')}.querySelector('[data-review-download]').click()`); await sleep(200);
+  check('the document opens through a short-lived link', await calls('sign proofs'), ['poster-1/lease.pdf']);
+
+  await evaluate(`window.__fail['rpc set_need_checks'] = { message: 'boom' }`);
+  await tick('Remote pending rent', 'identity'); await sleep(200);
+  check('a failed save unticks the box and says so', [await evaluate(`${reviewItem('Remote pending rent')}.querySelector('[data-check=identity]').checked`), await lastToast()],
+    [false, 'Could not save that check. Please try again.']);
+
+  for (const k of ['identity', 'document', 'payee']) { await tick('Remote pending rent', k); await sleep(150); }
+  check('each tick is saved on its own', (await calls('rpc set_need_checks')).slice(-3),
+    [{ p_need_id: 4, p_identity: true, p_document: null, p_payee: null },
+     { p_need_id: 4, p_identity: null, p_document: true, p_payee: null },
+     { p_need_id: 4, p_identity: null, p_document: null, p_payee: true }]);
+  await evaluate(`${reviewButton('Remote pending rent', 'verified')}.click()`); await sleep(300);
+  check('verifying is saved with the note', (await calls('rpc set_need_verification')).pop(), { p_need_id: 4, p_status: 'verified', p_note: null });
+  check('and the database agrees', await evaluate(`__db.needs.find(n => n.id === 4).verification_status`), 'verified');
+  check('the feed shows it verified', await evaluate(`AppState.needs.find(n => n.id === 4).verified`), true);
+
+  await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
+  await evaluate(`${reviewButton('Remote rejected bill', 'pending')}.click()`); await sleep(300);
+  check('a request brought back from Rejected joins the feed', await evaluate(`AppState.needs.some(n => n.id === 5)`), true);
+  check('with no document, its document check stays off', await evaluate(`(() => { document.querySelector('[data-review-filter=pending]').click(); return ${reviewItem('Remote rejected bill')}.querySelector('[data-check=document]').disabled; })()`), true);
+});
+
+await test('trust team: reviewer mode', async () => {
+  await load();
+  await evaluate(`AppState.user.isTrustTeam = true; navigate('page-review', { onEnter: renderReview })`); await sleep(200);
+  const visibleLinks = () => evaluate(`[...document.querySelectorAll('.desktop-nav .nav-links a, .desktop-nav .nav-post-btn')].filter(a => a.getClientRects().length).map(a => a.textContent.trim())`);
+  check('the top bar offers only the review queue', await visibleLinks(), ['Review queue']);
+  check('and says this is the Trust Team', [await evaluate(`document.body.classList.contains('role-reviewer')`),
+    await evaluate(`document.querySelector('.desktop-nav .staff-tag').getClientRects().length > 0`)], [true, true]);
+  check('it looks different from the donor app', await evaluate(`getComputedStyle(document.querySelector('.desktop-nav')).backgroundColor`), 'rgb(18, 36, 27)');
+  for (const page of ['page-discover', 'page-post', 'page-activity', 'page-pay']) {
+    await evaluate(`navigate('${page}')`); await sleep(100);
+    check(`${page.replace('page-', '')} sends a reviewer to the queue`, await evaluate(`AppState.currentPage`), 'page-review');
+  }
+  await evaluate(`document.querySelector('.desktop-nav .nav-logo').click()`); await sleep(100);
+  check('so does the logo', [await evaluate(`AppState.currentPage`), await evaluate(`document.querySelector('.desktop-nav .nav-logo').getAttribute('aria-label')`)],
+    ['page-review', 'SwipeHelp, go to the review queue']);
+
+  await evaluate(`document.getElementById('desktop-avatar').click()`); await sleep(200);
+  check('the profile shows review work, not giving',
+    [await evaluate(`document.getElementById('profile-role').textContent`), await evaluate(`[...document.querySelectorAll('#profile-stats .stat-label')].map(l => l.textContent)`),
+     await evaluate(`[...document.querySelectorAll('#profile-stats .stat-value')].map(l => l.textContent)`), await evaluate(`document.getElementById('profile-requests-section').hidden`)],
+    ['Trust Team reviewer', ['Waiting for review', 'Verified', 'Rejected', 'All requests'], ['1', '4', '0', '5'], true]);
+  await evaluate(`document.querySelector('#page-profile .desktop-page-header .back-btn').click()`); await sleep(100);
+  check('and Back returns to the queue', await evaluate(`AppState.currentPage`), 'page-review');
+
+  await load(390);
+  await evaluate(`AppState.user.isTrustTeam = true; navigate('page-review', { onEnter: renderReview })`); await sleep(200);
+  check('on a phone the queue is home: no back button, avatar opens the profile',
+    [await evaluate(`!!document.querySelector('#page-review .topbar .back-btn')`), await evaluate(`document.querySelector('#page-review .topbar h2').textContent.replace(/\\s+/g, ' ').trim()`)],
+    [false, 'Review queue Trust Team']);
+  await evaluate(`document.querySelector('#page-review .topbar .avatar').click()`); await sleep(200);
+  check('which it does', await evaluate(`AppState.currentPage`), 'page-profile');
+
+  await evaluate(`leaveApp()`);
+  check('logging out leaves reviewer mode', await evaluate(`document.body.classList.contains('role-reviewer')`), false);
+  await evaluate(`enterApp({ id: 'd', name: 'Donor D', initials: 'DD', role: 'donor' })`); await sleep(200);
+  check('the next donor gets the normal app',
+    [await evaluate(`AppState.currentPage`), await evaluate(`document.getElementById('dnav-review').hidden`), await evaluate(`document.getElementById('profile-requests-section').hidden`)],
+    ['page-discover', true, false]);
+});
+
+await test('supabase: a reviewer signs in to the queue', async () => {
+  await loadRemote({ trustTeam: true });
+  check('a Trust Team login opens the review queue', await evaluate(`AppState.currentPage`), 'page-review');
 });
 
 check('no script errors on the page', pageErrors, []);

@@ -9,15 +9,26 @@
     location: 'Kumasi', goal: String(goal), amount_raised: String(raised), donor_count: 3, deadline: '2099-01-31',
     payout_to: 'Verified school (paid directly)', proof_path: null, proof_name: 'Fee invoice', proof_type: 'PDF · 240 KB',
     verification_status: 'verified', verified_by: 'SwipeHelp Trust Team', verification_note: 'Checked.',
+    identity_checked: true, document_checked: true, payee_checked: true,
     created_at: new Date(now - id * 1000).toISOString(), ...extra,
   });
 
   const db = {
-    profiles: [{ id: user.id, full_name: 'Kofi Asante', role: 'donor' }],
+    /* window.__trustTeam = true signs in a Trust Team member, who also sees a pending and a rejected request */
+    profiles: [{ id: user.id, full_name: 'Kofi Asante', role: 'donor', is_trust_team: !!window.__trustTeam },
+      { id: 'poster-1', full_name: 'Yaw Kwarteng', role: 'seeker', is_trust_team: false }],
     needs: [
       needRow(1, 'Remote school fees', 'Education', 2000, 1450),
       needRow(2, 'Remote electricity bill', 'Utilities', 480, 320),
       needRow(3, 'Remote rent', 'Rent', 900, 450),
+      ...(window.__trustTeam ? [
+        needRow(4, 'Remote pending rent', 'Rent', 900, 0, { owner_id: 'poster-1', requester_name: 'Yaw K.', donor_count: 0,
+          proof_path: 'poster-1/lease.pdf', proof_name: 'lease.pdf', verification_status: 'pending', verified_by: null,
+          verification_note: null, identity_checked: false, document_checked: false, payee_checked: false }),
+        needRow(5, 'Remote rejected bill', 'Utilities', 300, 0, { owner_id: 'poster-1', requester_name: 'Yaw K.', donor_count: 0,
+          proof_name: null, verification_status: 'rejected', verification_note: 'Duplicate request.',
+          identity_checked: false, document_checked: false, payee_checked: false }),
+      ] : []),
     ],
     contributions: [{ need_id: 2, donor_id: 'someone', donor_name: 'Esi O.', amount: '80', created_at: new Date(now - 5 * 60000).toISOString() }],
     saved_needs: [{ need_id: 3, created_at: new Date(now).toISOString() }],
@@ -71,6 +82,9 @@
         out = out.filter(c => c.donor_id === window.__session?.user.id)
           .map(c => ({ ...c, need: db.needs.find(n => n.id === c.need_id) }));
       }
+      if (table === 'needs' && state.cols.includes('owner:profiles')) {
+        out = out.map(n => ({ ...n, owner: db.profiles.find(p => p.id === n.owner_id) || null }));
+      }
       if (state.single || state.maybe) return result(out[0] || null);
       return result(out);
     };
@@ -106,6 +120,24 @@
         need.donor_count += 1;
         db.contributions.push({ need_id: need.id, donor_id: window.__session.user.id, donor_name: 'Kofi A.', amount: String(args.p_amount), created_at: new Date().toISOString() });
         return { data: {}, error: null };
+      }
+      /* The Trust Team rules from the migrations */
+      if (name === 'set_need_checks' || name === 'set_need_verification') {
+        const fail = message => ({ data: null, error: { code: 'P0001', message } });
+        if (!db.profiles[0].is_trust_team) return fail('Only the Trust Team can verify needs.');
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        if (!need) return fail('That need does not exist.');
+        const all = () => need.identity_checked && need.document_checked && need.payee_checked;
+        if (name === 'set_need_checks') {
+          if (args.p_document && !need.proof_name) return fail('This request has no document to check.');
+          for (const k of ['identity', 'document', 'payee']) if (args[`p_${k}`] != null) need[`${k}_checked`] = args[`p_${k}`];
+          if (need.verification_status === 'verified' && !all()) Object.assign(need, { verification_status: 'pending', verified_by: null });
+          return { data: need.verification_status, error: null };
+        }
+        if (args.p_status === 'verified' && !all()) return fail('Tick all three checks before verifying.');
+        Object.assign(need, { verification_status: args.p_status, verification_note: args.p_note,
+          verified_by: args.p_status === 'pending' ? null : 'SwipeHelp Trust Team' });
+        return { data: null, error: null };
       }
       return { data: null, error: { message: 'unknown rpc' } };
     },
