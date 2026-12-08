@@ -101,6 +101,9 @@ await test('layout', async () => {
       if (document.documentElement.scrollWidth > ${w}) bad.push('page scrolls sideways');
       document.querySelectorAll('#page-discover *, .desktop-nav *').forEach(e => {
         const r = e.getBoundingClientRect();
+        /* Chips in the sideways-scrolling filter row may sit past the edge; the row itself may not */
+        const row = e.closest('.chip-row');
+        if (row && row !== e && getComputedStyle(row).overflowX === 'auto') return;
         if (r.width && (r.right > ${w} + 1 || r.left < -1)) bad.push('off screen: ' + (e.id || e.className));
       });
       document.querySelectorAll('#page-discover button:not(.read-more-btn), #page-discover .proof-text').forEach(e => {
@@ -264,6 +267,35 @@ await test('after paying', async () => {
   check('activity text is escaped', await evaluate(`!!window.__xss || !!document.querySelector('#activity-list img, #activity-list b')`), false);
 });
 
+/* ---------- Real numbers and clearer cards ---------- */
+await test('real stats', async () => {
+  await load(1440, { app: false });
+  const expected = await evaluate(`(() => { const t = platformStats(MOCK_NEEDS); return [String(t.posted), formatGHSShort(t.raised), String(t.funded), t.verified + '%']; })()`);
+  check('landing shows totals worked out from the requests', [await evaluate(`document.getElementById('landing-stats').hidden`),
+    await evaluate(`['ls-posted', 'ls-raised', 'ls-funded', 'ls-verified'].map(id => document.getElementById(id).textContent)`)], [false, expected]);
+  check('no made-up numbers or claims left', await evaluate(`/2,400\+|1\.2M|8,900|347|thousands|within 24 hours/i.test(document.body.innerText + document.getElementById('modal-register').innerText)`), false);
+  await evaluate(`AppState.user = { name: 'Test U', initials: 'TU' }; navigate('page-discover', { onEnter: renderDiscover })`); await sleep(250);
+  check('sidebar totals are real too', await evaluate(`[document.getElementById('qs-open').textContent, document.getElementById('qs-raised').textContent]`),
+    await evaluate(`(() => { const t = platformStats(AppState.needs); return [String(t.open), formatGHSShort(t.raised)]; })()`));
+});
+
+await test('card progress', async () => {
+  await load();
+  const need = await evaluate(`(() => { const n = AppState.needs[0]; return { name: n.name, left: formatGHS(n.goal - n.amount), donors: n.donors, pct: pct(n.amount, n.goal) }; })()`);
+  check('category has its icon', await evaluate(`document.querySelector('.need-card .badge').textContent.trim()`), '🎓 Education');
+  check('progress in words', [await evaluate(`document.querySelector('.stats-pct').textContent`), await evaluate(`document.querySelector('.need-remaining').textContent`)],
+    [`${need.pct}% funded`, `${need.left} still needed to help ${need.name}`]);
+  check('who has already helped, by the buttons', await evaluate(`document.querySelector('.social-proof').textContent`), `👥 ${need.donors} people have already contributed. Join them.`);
+  check('time left', /^⏰ (\d+ days? left|Last day)$/.test(await evaluate(`document.querySelector('.time-left').textContent`)), true);
+  check('days left counts whole days', await evaluate(`(() => { const d = new Date(); d.setDate(d.getDate() + 3); return [daysLeft(d.toDateString()), daysLeft(new Date().toDateString()), daysLeft('Open until funded')]; })()`), [3, 0, null]);
+  await evaluate(`(() => { const d = new Date(); d.setDate(d.getDate() + 5); AppState.needs[0].deadline = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); renderDiscover(); })()`);
+  check('a week or less is marked urgent', await evaluate(`[document.querySelector('.time-left').textContent, document.querySelector('.time-left').classList.contains('is-urgent')]`), ['⏰ 5 days left', true]);
+  await evaluate(`AppState.needs[0].donors = 0; renderDiscover()`);
+  check('no donors yet: invites the first', await evaluate(`document.querySelector('.social-proof').textContent`), 'Be the first to contribute.');
+  check('community activity starts folded', await evaluate(`document.querySelector('.aside-community').open`), false);
+  check('mobile chips carry icons', await evaluate(`document.querySelector('.chip[data-filter=Education]').textContent`), await evaluate(`'🎓 Education (' + AppState.needs.filter(n => n.category === 'Education').length + ')'`));
+});
+
 /* ---------- Card details ---------- */
 await test('card', async () => {
   await load();
@@ -274,6 +306,9 @@ await test('card', async () => {
   check('Space on Less collapses, card stays', [await story(), await state()], [['More', 'false', true], [0, 0, 'discover']]);
   check('only the story has More', await evaluate(`document.querySelectorAll('.read-more-btn').length`), 1);
 
+  check('document options start folded', await evaluate(`document.querySelector('.proof-collapsible').open`), false);
+  await evaluate(`document.querySelector('.proof-collapsible summary').focus()`); await enter(); await sleep(100);
+  check('Enter opens them, card stays', [await evaluate(`document.querySelector('.proof-collapsible').open`), await state()], [true, [0, 0, 'discover']]);
   await evaluate(`document.querySelector('[data-action=request-access]').focus()`); await enter();
   check('request copy keeps focus', await evaluate(`[document.activeElement.innerText, document.activeElement.getAttribute('aria-disabled')]`), ['Copy requested ✓', 'true']);
   check('download', await evaluate(`(async () => {
@@ -404,6 +439,45 @@ await test('supabase: contributing', async () => {
   check('unexpected errors get a plain message', await lastToast(), 'Your contribution could not be recorded. Please try again.');
 });
 
+await test('supabase: contributed view and profile', async () => {
+  await loadRemote();
+  const count = () => evaluate(`document.querySelector('[data-count-for=contributed]').textContent`);
+  check('nothing given yet', await count(), '0');
+  await evaluate(`document.querySelector('.chip[data-filter=contributed]').click()`); await sleep(200);
+  check('empty view explains itself', await evaluate(`document.querySelector('#no-cards-state h3').textContent`), 'No contributions yet');
+
+  await payFor(1); await setValue('momo-number', '0240000000'); await setValue('custom-amount', '25');
+  await evaluate(`submitContribution()`); await sleep(800);
+  await evaluate(`setFilter('all'); navigate('page-discover', { onEnter: renderDiscover })`); await sleep(200);
+  check('a given-to request leaves the feed', await evaluate(`discoverList().some(n => n.id === 2)`), false);
+  check('and is counted under Contributed', [await count(), await evaluate(`document.querySelector('.chip[data-filter=contributed]').textContent`)], ['1', 'Contributed (1)']);
+
+  await evaluate(`document.querySelector('.filter-item[data-filter=contributed]').click()`); await sleep(200);
+  check('Contributed shows it again', await cardTitle(), 'Remote electricity bill');
+  check('with what you gave', await evaluate(`document.querySelector('.verif-pill-given')?.textContent`), '💚 You gave GH₵ 25');
+  check('Save is hidden and Contribute becomes Give again', [await evaluate(`document.getElementById('btn-save').hidden`),
+    await evaluate(`document.getElementById('btn-contribute').textContent`), await evaluate(`[...document.querySelectorAll('.save-hint')].every(el => el.hidden)`)], [true, 'Give again', true]);
+  await space(); await sleep(ANIM + 100);
+  check('Space does not save it', [await evaluate(`AppState.saved`), await cardTitle()], [[3], 'Remote electricity bill']);
+  await left(); await sleep(ANIM + 100);
+  check('skipping moves on without storing a skip', [await evaluate(`document.querySelector('#no-cards-state h3').textContent`), (await calls('insert skipped_needs')).length],
+    ["That's everything you've given to", 0]);
+  await evaluate(`document.getElementById('btn-undo').click()`); await sleep(200);
+  check('undo brings it back', await cardTitle(), 'Remote electricity bill');
+  await evaluate(`setFilter('all'); renderDiscover()`); await sleep(100);
+  check('leaving the view restores Save', await evaluate(`document.getElementById('btn-save').hidden`), false);
+
+  await evaluate(`document.querySelector('#page-discover .avatar').click()`); await sleep(200);
+  check('the avatar opens the profile', await evaluate(`AppState.currentPage`), 'page-profile');
+  check('profile shows who is signed in', [await evaluate(`document.getElementById('profile-name').textContent`),
+    await evaluate(`document.getElementById('profile-email').textContent`), await evaluate(`document.getElementById('profile-avatar').textContent`)],
+    ['Kofi Asante', 'kofi@example.com', 'KA']);
+  check('and their impact', await evaluate(`[...document.querySelectorAll('#profile-stats .stat-value')].map(e => e.textContent)`), ['GH₵ 25', '1', '1', '0']);
+  check('with a way to post a first need', await evaluate(`document.querySelector('#profile-requests .profile-empty p').textContent`), "You haven't posted a need yet.");
+  await evaluate(`document.querySelector('#page-profile .back-btn').click()`); await sleep(200);
+  check('back returns to Discover', await evaluate(`AppState.currentPage`), 'page-discover');
+});
+
 await test('supabase: posting', async () => {
   await loadRemote();
   await evaluate(`navigate('page-post', { onEnter: initPostNeed })`); await sleep(200);
@@ -434,7 +508,9 @@ await test('supabase: signing in and out', async () => {
   await sleep(600);
   check('the right one opens the app with their data', [await evaluate(`AppState.currentPage`), await evaluate(`AppState.saved`)], ['page-discover', [3]]);
 
-  await evaluate(`window.confirm = () => true; document.getElementById('desktop-avatar').click()`); await sleep(300);
+  await evaluate(`document.getElementById('desktop-avatar').click()`); await sleep(200);
+  check('the avatar opens the profile, not log out', [await evaluate(`AppState.currentPage`), (await calls('auth signOut')).length], ['page-profile', 0]);
+  await evaluate(`document.getElementById('btn-logout').click()`); await sleep(300);
   check('logging out ends the session and clears data', [(await calls('auth signOut')).length, await evaluate(`AppState.currentPage`), await evaluate(`AppState.needs.length`)], [1, 'page-landing', 0]);
 
   await evaluate(`openModal('modal-register'); const f = document.getElementById('register-form');

@@ -143,19 +143,23 @@ function initModals() {
     navigate('page-discover', { onEnter: renderDiscover });
   });
 
-  // Avatar click allows logging out
+  // The avatar opens the profile, which holds Log out
   document.querySelectorAll('.avatar, .nav-avatar').forEach(av => {
-    av.setAttribute('title', 'Click to log out');
-    av.addEventListener('click', async () => {
-      if (!confirm('Do you want to log out of SwipeHelp?')) return;
-      try {
-        await Backend.signOut();
-      } catch (err) {
-        showToast(err.message, 'error');
-        return;
-      }
-      leaveApp('Logged out');
-    });
+    av.addEventListener('click', () => navigate('page-profile', { onEnter: renderProfile }));
+  });
+
+  document.getElementById('btn-logout')?.addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    setBusy(button, true, 'Logging out…');
+    try {
+      await Backend.signOut();
+    } catch (err) {
+      showToast(err.message, 'error');
+      return;
+    } finally {
+      setBusy(button, false);
+    }
+    leaveApp('Logged out');
   });
 }
 
@@ -195,7 +199,7 @@ async function loadAppData() {
       skipped:     new Set(mine.skipped),
       contributed: new Set(mine.activity.map(a => a.needId)),
       activityLog: mine.activity,
-      savedPassed: new Set(),
+      viewPassed:  new Set(),
       lastAction:  null,
     });
   } catch (err) {
@@ -206,6 +210,7 @@ async function loadAppData() {
   if (window._updateSidebarImpact) window._updateSidebarImpact();
   if (AppState.currentPage === 'page-discover') renderDiscover();
   if (AppState.currentPage === 'page-activity') renderActivity();
+  if (AppState.currentPage === 'page-profile') renderProfile();
 }
 
 function leaveApp(message) {
@@ -342,6 +347,23 @@ function isSavedView() {
   return AppState.activeFilter === 'saved';
 }
 
+function isContributedView() {
+  return AppState.activeFilter === 'contributed';
+}
+
+/* Requests the user has given to, most recent gift first */
+function contributedIds() {
+  return [...new Set(AppState.activityLog.filter(e => e.type === 'donation').map(e => e.needId))]
+    .filter(id => AppState.contributed.has(id) && findNeed(id));
+}
+
+/* What the user has given to one request in total */
+function givenTo(needId) {
+  return roundMoney(AppState.activityLog
+    .filter(e => e.type === 'donation' && e.needId === needId)
+    .reduce((sum, e) => sum + e.amount, 0));
+}
+
 /* Requests still to show in the feed: not skipped, saved or paid */
 function isOpenInFeed(need) {
   return !AppState.skipped.has(need.id) && !AppState.saved.includes(need.id) && !AppState.contributed.has(need.id);
@@ -352,7 +374,10 @@ function discoverList() {
   const filter = AppState.activeFilter;
   if (filter === 'saved') {
     return AppState.saved.map(findNeed)
-      .filter(n => n && !AppState.contributed.has(n.id) && !AppState.savedPassed.has(n.id));
+      .filter(n => n && !AppState.contributed.has(n.id) && !AppState.viewPassed.has(n.id));
+  }
+  if (filter === 'contributed') {
+    return contributedIds().filter(id => !AppState.viewPassed.has(id)).map(findNeed);
   }
   return AppState.needs.filter(n => isOpenInFeed(n) && (filter === 'all' || n.category === filter));
 }
@@ -390,7 +415,8 @@ function renderDiscover() {
     swipeEngine = new SwipeEngine({
       cardSelector: '.need-card',
       threshold: 70,
-      canSwipe:     (direction, card) => direction !== 'right' || allowContribute(card),
+      /* Saving doesn't apply to requests already given to */
+      canSwipe:     (direction, card) => direction === 'right' ? allowContribute(card) : !(direction === 'up' && isContributedView()),
       onSwipeRight: (card) => handleSwipeRight(card),
       onSwipeLeft:  (card) => handleSwipeLeft(card),
       onSwipeUp:    (card) => handleSwipeUp(card),
@@ -416,6 +442,11 @@ function updateActionButtons(need) {
   contribute.textContent = !blocked ? 'Contribute' : (isNeedExpired(need.deadline) ? 'Expired' : 'Fully funded');
   contribute.setAttribute('aria-disabled', blocked ? 'true' : 'false');
   contribute.classList.toggle('is-blocked', !!blocked);
+
+  const contributedView = isContributedView();
+  contribute.textContent = !blocked ? (contributedView ? 'Give again' : 'Contribute') : contribute.textContent;
+  document.getElementById('btn-save').hidden = contributedView;
+  document.querySelectorAll('.save-hint').forEach(el => { el.hidden = contributedView; });
 
   const saveLabel = isSavedView() ? 'Remove from saved' : 'Save for later';
   document.querySelector('#btn-save span').textContent = saveLabel;
@@ -499,6 +530,60 @@ function initStoryToggle(card) {
   });
 }
 
+/* The document behind the request, as one line; its actions open underneath */
+function buildProofRow(need, proofName, hasDoc, actionsHtml, explainHtml) {
+  const status = hasDoc
+    ? (need.proofUrl || need.ownerId === AppState.user?.id ? 'File ready to download' : `${escapeHtml(need.proofType || 'PDF')} · Preview hidden for privacy`)
+    : 'No document uploaded yet';
+  const info = `
+        <span class="proof-info">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2-2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+          <span class="proof-text">
+            <strong>${escapeHtml(proofName)}</strong>
+            <span>${status}</span>
+          </span>
+        </span>`;
+  if (!actionsHtml && !explainHtml) return `<div class="proof-row"><div class="proof-top">${info}</div></div>`;
+  return `
+    <details class="proof-row proof-collapsible">
+      <summary class="proof-top" data-no-swipe>${info}
+        <span class="proof-toggle">Document options</span>
+      </summary>
+      <div class="proof-body">
+        ${actionsHtml ? `<div class="proof-actions">${actionsHtml}</div>` : ''}
+        ${explainHtml}
+      </div>
+    </details>`;
+}
+
+/* Progress told as what's left and who has already helped */
+function buildProgressStory(need, expired) {
+  const percent   = pct(need.amount, need.goal);
+  const remaining = remainingFor(need);
+  const days      = daysLeft(need.deadline);
+  let time = '';
+  if (!expired && days !== null && remaining > 0) {
+    const label = days === 0 ? 'Last day' : `${days} ${days === 1 ? 'day' : 'days'} left`;
+    time = `<span class="time-left${days <= 7 ? ' is-urgent' : ''}">⏰ ${label}</span>`;
+  }
+  const still = remaining <= 0
+    ? 'Fully funded. Thank you to everyone who gave!'
+    : expired
+      ? `This request closed with ${formatGHS(remaining)} still needed.`
+      : `<strong>${formatGHS(remaining)}</strong> still needed to help ${escapeHtml(need.name)}`;
+  const donors = need.donors || 0;
+  const proof = donors === 0
+    ? 'Be the first to contribute.'
+    : `👥 <strong>${donors} ${donors === 1 ? 'person has' : 'people have'}</strong> already contributed.${remaining > 0 && !expired ? ' Join them.' : ''}`;
+  return `
+    <div class="stats-row">
+      <span class="stats-pct">${percent}% funded</span>
+      ${time}
+    </div>
+    <p class="need-remaining">${still}</p>
+    <p class="social-proof">${proof}</p>`;
+}
+
 function buildNeedCard(need) {
   const bc        = categoryBadgeClass(need.category);
   const proofName = (need.proof || 'Supporting document').replace(/\s+attached$/i, '');
@@ -511,6 +596,10 @@ function buildNeedCard(need) {
 
   const expiredBadge = expired
     ? '<span class="verif-pill verif-pill-expired">⏰ Expired</span>'
+    : '';
+
+  const givenBadge = AppState.contributed.has(need.id) && givenTo(need.id) > 0
+    ? `<span class="verif-pill verif-pill-given">💚 You gave ${formatGHS(givenTo(need.id))}</span>`
     : '';
 
   const verifBy   = escapeHtml(need.verifiedBy || (need.verified ? 'SwipeHelp Trust Team' : 'Pending review'));
@@ -557,6 +646,7 @@ function buildNeedCard(need) {
   div.className = 'need-card';
   div.setAttribute('aria-labelledby', 'need-card-title');
   div.dataset.id = need.id;
+  div.dataset.category = need.category;
 
   div.innerHTML = `
     <div class="stamp stamp-yes" aria-hidden="true">HELP ♥</div>
@@ -564,9 +654,10 @@ function buildNeedCard(need) {
     <div class="stamp stamp-save" aria-hidden="true">SAVED</div>
     <div class="card-header">
       <div class="tag-row">
-        <span class="badge ${bc}">${escapeHtml(need.category)}</span>
+        <span class="badge ${bc}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
         ${verifBadge}
         ${expiredBadge}
+        ${givenBadge}
       </div>
       <div class="verif-explainer ${need.verified ? '' : 'is-pending'}">
         <strong>${verifBy}:</strong> ${verifHow}
@@ -575,25 +666,13 @@ function buildNeedCard(need) {
       <p class="meta">${escapeHtml(need.name)} · ${escapeHtml(need.location)}${deadlineText}</p>
       ${buildStory(need)}
     </div>
-    <div class="proof-row">
-      <div class="proof-top">
-        <div class="proof-info">
-          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2-2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-          <div class="proof-text">
-            <strong>${escapeHtml(proofName)}</strong>
-            <span>${hasDoc ? (need.proofUrl || need.ownerId === AppState.user?.id ? 'File ready to download' : `${escapeHtml(need.proofType || 'PDF')} · Preview hidden for privacy`) : 'No document uploaded yet'}</span>
-          </div>
-        </div>
-        ${proofActionsHtml ? `<div class="proof-actions">${proofActionsHtml}</div>` : ''}
-      </div>
-      ${proofExplainHtml}
-    </div>
+    ${buildProofRow(need, proofName, hasDoc, proofActionsHtml, proofExplainHtml)}
     <div class="amount-row">
       <span class="amount-big">${formatGHS(need.amount)}</span>
-      <span class="amount-goal">of ${formatGHS(need.goal)} goal</span>
+      <span class="amount-goal">raised of ${formatGHS(need.goal)}</span>
     </div>
     ${buildProgressBar(need.amount, need.goal)}
-    ${buildStatsRow(need.amount, need.goal, need.donors)}
+    ${buildProgressStory(need, expired)}
   `;
 
   initStoryToggle(div);
@@ -650,10 +729,11 @@ function handleSwipeRight(card) {
 function handleSwipeLeft(card) {
   const need = needFromCard(card);
   if (!need) return;
-  const inSaved = isSavedView();
-  (inSaved ? AppState.savedPassed : AppState.skipped).add(need.id);
-  AppState.lastAction = { type: 'skip', id: need.id, inSaved };
-  if (!inSaved) persist(Backend.setSkipped(need.id, true), () => AppState.skipped.delete(need.id));
+  /* In the Saved and Contributed views, skipping only moves on; it isn't stored */
+  const inView = isSavedView() || isContributedView();
+  (inView ? AppState.viewPassed : AppState.skipped).add(need.id);
+  AppState.lastAction = { type: 'skip', id: need.id, inView };
+  if (!inView) persist(Backend.setSkipped(need.id, true), () => AppState.skipped.delete(need.id));
   showToast(`Skipped – ${need.title}`);
   renderDiscover();
 }
@@ -680,8 +760,8 @@ function undoLastAction() {
   const action = AppState.lastAction;
   if (!action) return;
   if (action.type === 'skip') {
-    (action.inSaved ? AppState.savedPassed : AppState.skipped).delete(action.id);
-    if (!action.inSaved) persist(Backend.setSkipped(action.id, false), () => AppState.skipped.add(action.id));
+    (action.inView ? AppState.viewPassed : AppState.skipped).delete(action.id);
+    if (!action.inView) persist(Backend.setSkipped(action.id, false), () => AppState.skipped.add(action.id));
   } else if (action.type === 'save') {
     AppState.saved = AppState.saved.filter(id => id !== action.id);
     persist(Backend.setSaved(action.id, false), () => AppState.saved.push(action.id));
@@ -725,7 +805,8 @@ function showNoCards() {
   const container = document.getElementById('swipe-container');
   const filter    = AppState.activeFilter;
   const saved     = isSavedView();
-  const hasSkipped = !saved && !AppState.loading && AppState.needs.some(n =>
+  const given     = isContributedView();
+  const hasSkipped = !saved && !given && !AppState.loading && AppState.needs.some(n =>
     AppState.skipped.has(n.id) && (filter === 'all' || n.category === filter));
 
   if (container) container.innerHTML = '';
@@ -743,6 +824,12 @@ function showNoCards() {
     } else if (saved) {
       h3.textContent = 'No saved requests right now';
       p.textContent  = 'Press Space or tap Save for later on any request to bookmark it here.';
+    } else if (given) {
+      const any = contributedIds().length > 0;
+      h3.textContent = any ? "That's everything you've given to" : 'No contributions yet';
+      p.textContent  = any
+        ? 'Choose Contributed again to look through them from the start.'
+        : 'Requests you give to appear here, so you can follow their progress or give again.';
     } else {
       h3.textContent = filter === 'all' ? "You've seen everything!" : `No more ${filter} requests`;
       p.textContent  = hasSkipped
@@ -761,7 +848,7 @@ function showNoCards() {
   const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   setT('aside-payout-to', '—');
   setT('aside-deadline', '—');
-  setT('aside-donor-summary', saved ? 'No saved request selected' : 'All current needs reviewed');
+  setT('aside-donor-summary', saved ? 'No saved request selected' : given ? 'No contributed request selected' : 'All current needs reviewed');
   const donorsBox = document.getElementById('aside-recent-donors');
   if (donorsBox) donorsBox.innerHTML = '';
   if (window._updateOtherDonations) window._updateOtherDonations(null);
@@ -1127,6 +1214,57 @@ function renderActivity() {
 }
 
 /* ============================================================
+   PROFILE
+   ============================================================ */
+const ROLE_LABELS = { donor: 'Here to help others', seeker: 'Here to get help' };
+
+function renderProfile() {
+  updateAvatar();
+  const user = AppState.user;
+  if (!user) return;
+  const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setT('profile-avatar', user.initials || 'U');
+  setT('profile-name', user.name || 'You');
+  setT('profile-email', user.email || '');
+  setT('profile-role', ROLE_LABELS[user.role] || '');
+  document.getElementById('profile-role').hidden = !ROLE_LABELS[user.role];
+
+  const { total, helped } = donationStats();
+  const mine = AppState.needs.filter(n => n.ownerId && n.ownerId === user.id);
+  const saved = AppState.saved.filter(id => !AppState.contributed.has(id)).length;
+  document.getElementById('profile-stats').innerHTML = [
+    ['Total given', formatGHS(total)],
+    ['Lives helped', helped],
+    ['Saved for later', saved],
+    ['Requests posted', mine.length],
+  ].map(([label, value]) => `
+    <div class="stat-card">
+      <div class="stat-label">${label}</div>
+      <div class="stat-value">${value}</div>
+    </div>`).join('');
+
+  const list = document.getElementById('profile-requests');
+  if (mine.length === 0) {
+    list.innerHTML = `
+      <div class="profile-empty">
+        <p>You haven't posted a need yet.</p>
+        <button type="button" class="btn btn-outline" data-profile-post>Post a need</button>
+      </div>`;
+    list.querySelector('[data-profile-post]').addEventListener('click', () => navigate('page-post', { onEnter: initPostNeed }));
+    return;
+  }
+  list.innerHTML = mine.map(n => `
+    <div class="activity-item">
+      <div class="activity-icon" aria-hidden="true">${n.verified ? '✔' : '⏳'}</div>
+      <div class="activity-info">
+        <div class="act-title">${escapeHtml(n.title)}</div>
+        <div class="act-sub">${n.verified ? 'Verified' : 'Pending review'} · ${formatGHS(n.amount)} of ${formatGHS(n.goal)} raised</div>
+      </div>
+      <span class="activity-amt">${pct(n.amount, n.goal)}%</span>
+    </div>`).join('');
+}
+
+/* ============================================================
    AVATAR
    ============================================================ */
 function updateAvatar() {
@@ -1140,7 +1278,7 @@ function updateAvatar() {
    ============================================================ */
 function setFilter(filter) {
   AppState.activeFilter = filter;
-  if (filter === 'saved') AppState.savedPassed.clear();
+  if (filter === 'saved' || filter === 'contributed') AppState.viewPassed.clear();
   document.querySelectorAll('[data-filter]').forEach(c => {
     const selected = c.dataset.filter === filter;
     c.classList.toggle('active', selected);
@@ -1160,6 +1298,27 @@ function initChipFilters() {
 }
 
 /* ============================================================
+   LANDING: live totals
+   ============================================================ */
+async function renderLandingStats() {
+  const bar = document.getElementById('landing-stats');
+  if (!bar) return;
+  let needs;
+  try {
+    needs = Backend.mode === 'demo' ? AppState.needs : await Backend.loadNeeds();
+  } catch {
+    return; /* No numbers is better than wrong ones: the bar stays hidden */
+  }
+  if (!needs.length) return;
+  const totals = platformStats(needs);
+  document.getElementById('ls-posted').textContent   = totals.posted.toLocaleString('en-GH');
+  document.getElementById('ls-raised').textContent   = formatGHSShort(totals.raised);
+  document.getElementById('ls-funded').textContent   = totals.funded.toLocaleString('en-GH');
+  document.getElementById('ls-verified').textContent = `${totals.verified}%`;
+  bar.hidden = false;
+}
+
+/* ============================================================
    BOOT
    ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
@@ -1172,6 +1331,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (AppState.user) leaveApp('You have been logged out.');
   });
   document.getElementById('btn-retry')?.addEventListener('click', loadAppData);
+  renderLandingStats();
 
   /* Init auth forms and modal dialog triggers */
   initLogin();
@@ -1208,6 +1368,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (target === 'page-discover') navigate(target, { onEnter: renderDiscover });
       else if (target === 'page-post')     navigate(target, { onEnter: initPostNeed });
       else if (target === 'page-activity') navigate(target, { onEnter: renderActivity });
+      else if (target === 'page-profile')  navigate(target, { onEnter: renderProfile });
     });
   });
 
@@ -1279,7 +1440,7 @@ document.addEventListener('DOMContentLoaded', () => {
           <div class="aside-supporters-label">Donations to this request</div>
           ${donors.slice(0, 3).map(d => `
             <div class="aside-supporter-row">
-              <span>${escapeHtml(d.name)} <small>· ${timeAgo(d.at)}</small></span>
+              <span class="aside-supporter-who">${donorAvatar(d.name)}<span>${escapeHtml(d.name)} <small>· ${timeAgo(d.at)}</small></span></span>
               <strong>${formatGHS(d.amount)}</strong>
             </div>
           `).join('')}
@@ -1301,7 +1462,7 @@ document.addEventListener('DOMContentLoaded', () => {
       .slice(0, 3);
     list.innerHTML = donations.map(d => `
       <div class="activity-item">
-        <div class="activity-icon" aria-hidden="true">💚</div>
+        ${donorAvatar(d.name)}
         <div class="activity-info">
           <div class="act-title">${escapeHtml(d.title)}</div>
           <div class="act-sub">${escapeHtml(d.name)} · ${timeAgo(d.at)}</div>
@@ -1317,14 +1478,22 @@ document.addEventListener('DOMContentLoaded', () => {
     const countFor = cat => {
       if (cat === 'all') return open.length;
       if (cat === 'saved') return AppState.saved.filter(id => !AppState.contributed.has(id)).length;
+      if (cat === 'contributed') return contributedIds().length;
       return open.filter(n => n.category === cat).length;
     };
+    /* Real totals in the sidebar, from the requests loaded */
+    const totals = platformStats(AppState.needs);
+    const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setT('qs-open', totals.open);
+    setT('qs-open-meta', `${totals.open} open`);
+    setT('qs-raised', formatGHSShort(totals.raised));
+    setT('qs-funded', totals.funded);
     document.querySelectorAll('[data-count-for]').forEach(el => {
       el.textContent = countFor(el.dataset.countFor);
     });
     document.querySelectorAll('.discover-mobile-filters .chip').forEach(chip => {
       const cat = chip.dataset.filter;
-      const label = cat === 'all' ? 'All' : cat === 'saved' ? 'Saved' : cat;
+      const label = { all: 'All', saved: 'Saved', contributed: 'Contributed' }[cat] || `${categoryIcon(cat)} ${cat}`;
       chip.textContent = `${label} (${countFor(cat)})`;
     });
   };
