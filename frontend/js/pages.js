@@ -182,7 +182,10 @@ async function enterApp(user, page = 'page-discover') {
   updateAvatar();
   const onEnter = page === 'page-post' ? initPostNeed : page === 'page-discover' ? renderDiscover : undefined;
   navigate(page, { onEnter });
-  if (Backend.mode !== 'demo') await loadAppData();
+  if (Backend.mode !== 'demo') {
+    await loadAppData();
+    startLiveUpdates();
+  }
 }
 
 async function loadAppData() {
@@ -218,6 +221,7 @@ async function loadAppData() {
 /* Another window signed in as someone else. The browser shares one session between windows, so
    follow it rather than keep showing the old account. */
 async function switchAccount(user) {
+  stopLiveUpdates();
   AppState.reset();
   setFilter('all');
   showToast(`You signed in as ${user.name} in another window, so this window has switched to that account.`);
@@ -225,6 +229,7 @@ async function switchAccount(user) {
 }
 
 function leaveApp(message) {
+  stopLiveUpdates();
   AppState.reset();
   updateAvatar();
   setFilter('all');
@@ -916,18 +921,174 @@ async function refreshPayTotals(need) {
   const changed = fresh.amount !== need.amount || fresh.donors !== need.donors || fresh.paidOutAt !== (need.paidOutAt ?? null);
   if (!changed) return false;
   Object.assign(need, fresh);
-  if (AppState.currentPage === 'page-pay' && currentPayNeed === need && !paymentInProgress) renderPayPage(need);
+  if (AppState.currentPage === 'page-pay' && currentPayNeed === need && !paymentInProgress) renderPayTotals(need);
   return true;
+}
+
+/* ============================================================
+   LIVE UPDATES
+   Changes to requests (gifts, decisions, payouts, new requests) arrive from Supabase Realtime
+   and are merged into what is on screen. Nothing is redrawn while someone is dragging a card,
+   reading an expanded story or typing; on the review page a bar offers the latest instead.
+   ============================================================ */
+let stopWatchingNeeds = () => {};
+let reviewReloadTimer = null;
+
+function startLiveUpdates() {
+  stopLiveUpdates();
+  stopWatchingNeeds = Backend.watchNeeds(applyLiveChange);
+}
+
+function stopLiveUpdates() {
+  stopWatchingNeeds();
+  stopWatchingNeeds = () => {};
+  clearTimeout(reviewReloadTimer);
+}
+
+/* Fields kept on this device only, which the database row doesn't carry */
+const LOCAL_ONLY = new Set(['recentDonors', 'accessRequested', 'proofUrl']);
+function mergeNeed(target, fresh) {
+  for (const [k, v] of Object.entries(fresh)) if (!LOCAL_ONLY.has(k)) target[k] = v;
+}
+/* What people can see of a request: if this is unchanged, there's nothing to redraw */
+const liveSig = n => JSON.stringify([n.status, n.amount, n.donors, n.goal, n.checks, n.paidOutAt ?? null, n.title, n.story,
+  n.storyMore ?? null, n.location, n.deadline, n.verifiedHow ?? null, n.proofFileName ?? null]);
+
+/* Merge one change into a list. Returns true if anything visible changed. */
+function applyToList(list, { type, id, need: fresh }, { keep = () => true, add = () => true } = {}) {
+  const i = list.findIndex(n => n.id === id);
+  if (type === 'DELETE' || (fresh && !keep(fresh))) {
+    if (i < 0) return false;
+    list.splice(i, 1);
+    return true;
+  }
+  if (i < 0) {
+    if (!add(fresh)) return false;
+    list.push(fresh);
+    return true;
+  }
+  const changed = liveSig(list[i]) !== liveSig(fresh);
+  mergeNeed(list[i], fresh);
+  return changed;
+}
+
+function applyLiveChange(change) {
+  const user = AppState.user;
+  if (!user) return;
+  /* The feed never shows rejected requests */
+  let changed = applyToList(AppState.needs, change, { keep: n => n.status !== 'rejected' });
+  changed = applyToList(AppState.myRequests, change, { add: n => !!n.ownerId && n.ownerId === user.id }) || changed;
+
+  if (AppState.review) {
+    const item = AppState.review.find(n => n.id === change.id);
+    if (change.type !== 'DELETE' && (!item || (reviewStatus(item) === 'rejected' && change.need.status === 'pending'))) {
+      /* A new or resubmitted request: fetch it with its poster, details and history */
+      scheduleReviewReload();
+    } else if (item && change.need && change.need.status !== reviewStatus(item)) {
+      /* Decided or sent back by someone else (our own decisions are applied before this arrives) */
+      item.reviewerId = null;
+      changed = applyToList(AppState.review, change) || changed;
+    } else {
+      changed = applyToList(AppState.review, change) || changed;
+    }
+  }
+  if (changed) redrawAfterLiveChange(change.id);
+}
+
+function scheduleReviewReload() {
+  clearTimeout(reviewReloadTimer);
+  reviewReloadTimer = setTimeout(async () => {
+    if (!AppState.user?.isTrustTeam) return;
+    try {
+      AppState.review = await Backend.loadReviewQueue();
+    } catch {
+      return;
+    }
+    if (AppState.currentPage === 'page-review') redrawReviewWhenIdle();
+    else if (AppState.currentPage === 'page-profile') renderProfile();
+  }, 500);
+}
+
+function redrawAfterLiveChange(id) {
+  if (window._updateFilterCounts) window._updateFilterCounts();
+  if (window._updateSidebarImpact) window._updateSidebarImpact();
+  switch (AppState.currentPage) {
+    case 'page-discover':
+      refreshShownCard();
+      break;
+    case 'page-pay':
+      if (currentPayNeed?.id === id && !paymentInProgress) renderPayTotals(currentPayNeed);
+      break;
+    case 'page-activity':
+      /* Not while a resubmit form is open: it would lose what was typed */
+      if (!document.querySelector('#activity-list .resubmit-form')) renderActivity();
+      break;
+    case 'page-profile':
+      renderProfile();
+      break;
+    case 'page-review':
+      redrawReviewWhenIdle();
+      break;
+  }
+}
+
+/* Update the card on screen, unless someone is in the middle of using it */
+function refreshShownCard() {
+  if (swipeEngine?.isDragging || swipeEngine?.isAnimating) return;
+  const card = document.querySelector('#swipe-container .need-card');
+  const top  = discoverList()[0];
+  if (!card || !top || Number(card.dataset.id) !== top.id) {
+    renderDiscover();
+    return;
+  }
+  if (card.contains(document.activeElement) || card.querySelector('[aria-expanded="true"]')) return;
+  card.replaceWith(buildNeedCard(top));
+  if (window._updateAsidePanel) window._updateAsidePanel(top);
+  updateActionButtons(top);
+}
+
+/* Redraw the review list, or, if the reviewer is working in it, offer to */
+function redrawReviewWhenIdle() {
+  const list = document.getElementById('review-list');
+  if (list.contains(document.activeElement)) {
+    document.getElementById('review-live').hidden = false;
+    return;
+  }
+  drawReviewList();
 }
 
 function renderPayPage(need) {
   if (!need) return;
-  const pctVal    = pct(need.amount, need.goal);
   const remaining = remainingFor(need);
 
   /* Mini card */
   document.getElementById('pay-mini-title').textContent  = need.title;
   document.getElementById('pay-mini-meta').textContent   = `${need.name} · ${need.location}`;
+  renderPayTotals(need);
+
+  /* Start from 50, or the largest amount that still fits */
+  const chips = [...document.querySelectorAll('.amount-chip')];
+  const allowed = chips.map(c => Number(c.dataset.amount)).filter(v => v <= remaining);
+  selectedAmount = allowed.includes(50) ? 50 : (allowed.length ? allowed[allowed.length - 1] : null);
+
+  const custom = document.getElementById('custom-amount');
+  custom.value = '';
+  setAmountError('');
+  document.querySelectorAll('#page-pay .form-control').forEach(el => el.removeAttribute('aria-invalid'));
+
+  paymentInProgress = false;
+  const btn = document.getElementById('pay-submit-btn');
+  btn.disabled = false;
+  btn.onclick = submitContribution;
+  updateAmountSelection();
+  updateImpactBanner();
+}
+
+/* The parts of the pay page that depend on what has been given so far. Called again when the
+   totals change, keeping the amount chosen unless it is now more than is needed. */
+function renderPayTotals(need) {
+  const pctVal    = pct(need.amount, need.goal);
+  const remaining = remainingFor(need);
   document.getElementById('pay-mini-pct').textContent    = `${pctVal}% complete`;
   document.getElementById('pay-mini-donors').textContent = `${need.donors} donors`;
   document.getElementById('pay-mini-rem').textContent    = `${formatGHS(remaining)} to go`;
@@ -939,22 +1100,14 @@ function renderPayPage(need) {
   }
 
   /* Amounts larger than what's still needed can't be chosen */
-  const chips = [...document.querySelectorAll('.amount-chip')];
-  chips.forEach(chip => { chip.disabled = Number(chip.dataset.amount) > remaining; });
-  const allowed = chips.map(c => Number(c.dataset.amount)).filter(v => v <= remaining);
-  selectedAmount = allowed.includes(50) ? 50 : (allowed.length ? allowed[allowed.length - 1] : null);
-
+  document.querySelectorAll('.amount-chip').forEach(chip => { chip.disabled = Number(chip.dataset.amount) > remaining; });
   const custom = document.getElementById('custom-amount');
-  custom.value = '';
   custom.max = remaining;
-  setAmountError('');
   document.getElementById('amount-hint').textContent = `This request needs ${formatGHS(remaining)} more.`;
-  document.querySelectorAll('#page-pay .form-control').forEach(el => el.removeAttribute('aria-invalid'));
-
-  paymentInProgress = false;
-  const btn = document.getElementById('pay-submit-btn');
-  btn.disabled = false;
-  btn.onclick = submitContribution;
+  if (selectedAmount && selectedAmount > remaining) {
+    selectedAmount = null;
+    custom.value = '';
+  }
   updateAmountSelection();
   updateImpactBanner();
 }
@@ -1795,6 +1948,7 @@ async function renderReview() {
 }
 
 function drawReviewList() {
+  document.getElementById('review-live').hidden = true;
   const all = AppState.review || [];
   const filter = AppState.reviewFilter;
   document.querySelectorAll('[data-review-filter]').forEach(tab => {
@@ -2092,6 +2246,10 @@ async function saveReviewStatus(need, status, button) {
 }
 
 function initReviewTabs() {
+  document.getElementById('review-live-btn').addEventListener('click', () => {
+    drawReviewList();
+    document.querySelector('[data-review-filter][aria-pressed="true"]')?.focus();
+  });
   document.querySelectorAll('[data-review-filter]').forEach(tab => {
     tab.addEventListener('click', () => {
       AppState.reviewFilter = tab.dataset.reviewFilter;

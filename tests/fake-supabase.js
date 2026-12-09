@@ -54,6 +54,18 @@
   /* Another window signing in or out: window.__emitAuth('SIGNED_IN', { user: {...} }) */
   window.__emitAuth = (event, session) => { window.__session = session; listeners.forEach(fn => fn(event, session)); };
 
+  /* Realtime: window.__emitChange('UPDATE', { ...row }) saves the row and tells subscribed pages,
+     as if it changed on another device */
+  const channels = [];
+  window.__emitChange = (eventType, row) => {
+    const i = db.needs.findIndex(n => n.id === row.id);
+    if (eventType === 'DELETE') db.needs.splice(i, 1);
+    else if (i >= 0) db.needs[i] = row;
+    else db.needs.push(row);
+    channels.filter(c => c.active).forEach(c => c.callback({
+      eventType, new: eventType === 'DELETE' ? {} : { ...row }, old: { id: row.id } }));
+  };
+
   const result = (data, error = null) => Promise.resolve({ data: error ? null : data, error });
   const failure = key => {
     const f = window.__fail[key];
@@ -133,6 +145,16 @@
 
   const client = {
     from: query,
+    channel(name) {
+      const channel = {
+        name, active: false, callback: null,
+        on(type, filter, callback) { channel.callback = callback; return channel; },
+        subscribe() { channel.active = true; calls.push({ key: 'channel subscribe', payload: name }); return channel; },
+      };
+      channels.push(channel);
+      return channel;
+    },
+    async removeChannel(channel) { channel.active = false; calls.push({ key: 'channel remove', payload: channel.name }); return 'ok'; },
     async rpc(name, args) {
       calls.push({ key: `rpc ${name}`, payload: args });
       const err = failure(`rpc ${name}`);

@@ -975,6 +975,67 @@ await test('supabase: fixing a rejected request', async () => {
     await evaluate(`AppState.needs.some(n => n.id === 9)`)], ['Sent back to the Trust Team for review.', 'Pending review', true]);
 });
 
+/* ---------- Live updates ---------- */
+const emit = (type, id, changes = {}) => evaluate(`__emitChange(${JSON.stringify(type)}, { ...(__db.needs.find(n => n.id === ${id}) || __db.needs[0]), id: ${id}, ...${JSON.stringify(changes)} })`);
+
+await test('supabase: live updates for donors', async () => {
+  await loadRemote();
+  check('the app listens for changes once signed in', await calls('channel subscribe'), ['needs-live']);
+  await emit('UPDATE', 1, { amount_raised: '1500', donor_count: 4 }); await sleep(150);
+  check('a gift made elsewhere updates the card on screen',
+    [await evaluate(`AppState.needs[0].amount`), await evaluate(`document.querySelector('.need-card .stats-pct').textContent`)], [1500, '75% funded']);
+  await emit('UPDATE', 2, { donor_count: 5 }); await sleep(100);
+  check('without losing the recent gifts already shown', await evaluate(`AppState.needs[1].recentDonors.length`), 1);
+  await emit('INSERT', 50, { title: 'Brand new request', amount_raised: '0', donor_count: 0 }); await sleep(100);
+  check('new requests join the feed', await evaluate(`AppState.needs.some(n => n.title === 'Brand new request')`), true);
+  await emit('UPDATE', 3, { verification_status: 'rejected' }); await sleep(100);
+  check('rejected ones leave it', await evaluate(`AppState.needs.some(n => n.id === 3)`), false);
+
+  await payFor(1); await sleep(300);
+  await setValue('custom-amount', '20');
+  await emit('UPDATE', 2, { amount_raised: '400' }); await sleep(100);
+  check('on the pay page the totals update, keeping an amount that still fits',
+    [await evaluate(`document.getElementById('amount-hint').textContent`), await evaluate(`document.getElementById('custom-amount').value`)],
+    ['This request needs GH₵ 80 more.', '20']);
+  await setValue('custom-amount', '60');
+  await emit('UPDATE', 2, { amount_raised: '450' }); await sleep(100);
+  check('and clearing one that no longer does',
+    [await evaluate(`document.getElementById('amount-hint').textContent`), await evaluate(`document.getElementById('custom-amount').value`),
+     await evaluate(`document.getElementById('pay-submit-btn').textContent`)],
+    ['This request needs GH₵ 30 more.', '', 'Choose an amount']);
+
+  await emit('INSERT', 51, { owner_id: 'user-1', title: 'Posted on my phone', verification_status: 'pending' }); await sleep(100);
+  check('a request posted on another device shows in your own list', await evaluate(`AppState.myRequests.some(n => n.title === 'Posted on my phone')`), true);
+
+  await evaluate(`leaveApp()`);
+  check('logging out stops listening', await calls('channel remove'), ['needs-live']);
+});
+
+await test('supabase: live updates for the Trust Team', async () => {
+  await loadRemote({ trustTeam: true });
+  await evaluate(`document.getElementById('dnav-review').click()`); await sleep(400);
+  await evaluate(`document.activeElement.blur()`);
+  await emit('UPDATE', 4, { verification_status: 'verified', identity_checked: true, document_checked: true, payee_checked: true }); await sleep(150);
+  check('a request another reviewer verified leaves the shared queue, and is not listed as mine',
+    await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)']);
+
+  await evaluate(`document.querySelector('[data-review-filter=payout]').click()`); await sleep(100);
+  const form = `${reviewItem('Remote funded laptop')}.querySelector('.payout-form')`;
+  await evaluate(`${form}.reference.value = 'MP77'; ${form}.reference.focus()`);
+  await emit('UPDATE', 1, { amount_raised: '1600' }); await sleep(150);
+  check('while a reviewer is typing, the list is not redrawn under them',
+    [await evaluate(`${form}.reference.value`), await evaluate(`document.activeElement.name`), await evaluate(`document.getElementById('review-live').hidden`)],
+    ['MP77', 'reference', false]);
+  await evaluate(`document.getElementById('review-live-btn').click()`); await sleep(100);
+  check('Show latest redraws and hides the bar', await evaluate(`document.getElementById('review-live').hidden`), true);
+
+  await evaluate(`document.activeElement.blur()`);
+  await emit('INSERT', 60, { owner_id: 'poster-1', title: 'Remote new request', verification_status: 'pending', identity_checked: false,
+    document_checked: false, payee_checked: false, verified_by: null, verification_note: null }); await sleep(900);
+  check('a new request is fetched with its poster and joins the queue',
+    [await evaluate(`AppState.review.find(n => n.id === 60)?.ownerName`), (await reviewCounts())[0]], ['Yaw Kwarteng', 'Pending (1)']);
+});
+
 /* ---------- Two windows ---------- */
 await test('supabase: another window changes account', async () => {
   await loadRemote();

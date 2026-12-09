@@ -3707,6 +3707,34 @@ body.modal-open {
 .review-item.is-payout { border-left-color: var(--color-primary); }
 .review-item.is-paid { border-left-color: #166534; }
 
+/* ---------- Live updates on the review page ---------- */
+.review-live {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: #e0f2fe;
+  color: #075985;
+  font-size: 0.88rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.review-live[hidden] {
+  display: none;
+}
+
+.review-live .btn {
+  width: auto;
+  padding: 8px 16px;
+}
+
 /* ---------- Resubmitting a rejected request ---------- */
 .request-fix {
   width: auto;

@@ -160,6 +160,7 @@ const Backend = (() => {
     async clearSkipped() {},
     async contribute() { return null; },
     async needTotals() { return null; },
+    watchNeeds() { return () => {}; },
     async requestCopy() {},
     async proofDownloadUrl() { return null; },
     /* Trust Team: demo mode reviews the sample requests in memory */
@@ -347,6 +348,19 @@ const Backend = (() => {
         .from('needs').select('amount_raised, donor_count').eq('id', needId).single();
       if (readError) return null; // recorded; totals will refresh on next load
       return { amount: Number(data.amount_raised), donors: data.donor_count };
+    },
+
+    /* Calls back with { type: 'INSERT' | 'UPDATE' | 'DELETE', id, need } whenever a request the
+       user may read changes, in any window or on any device. Returns a function that stops it. */
+    watchNeeds(onChange) {
+      const channel = client
+        .channel('needs-live')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'needs' }, payload => {
+          const row = payload.new && Object.keys(payload.new).length ? payload.new : null;
+          onChange({ type: payload.eventType, id: row?.id ?? payload.old?.id, need: row ? toNeed(row) : null });
+        })
+        .subscribe();
+      return () => { client.removeChannel(channel); };
     },
 
     /* A request's totals as they are now: others may have given since the page loaded */

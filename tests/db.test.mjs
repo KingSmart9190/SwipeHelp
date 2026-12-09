@@ -42,6 +42,9 @@ await db.exec(`
     select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
   grant usage on schema storage to anon, authenticated;
   grant select, insert, update, delete on storage.objects to anon, authenticated;
+
+  -- Supabase's Realtime publication
+  create publication supabase_realtime;
 `);
 
 for (const file of fs.readdirSync(migrationsDir).filter(f => f.endsWith('.sql')).sort()) {
@@ -393,6 +396,30 @@ for (let i = 0; i < 2; i++) {
 await as(trust, `select set_need_verification($1, 'rejected', 'Still unclear')`, [posted.id]);
 check('at most three resubmissions', await resubmit(ama, posted.id),
   'This request has been resubmitted three times. Post a new request instead.');
+
+/* ---------- requests lock once review starts ---------- */
+const lockTest = await postAs(ama, { title: 'Lock test', story: 'Original story.', goal: 40, proofName: 'quote.pdf' });
+const editStory = id => attempt(ama, `update needs set story = 'Changed story' where id = $1`, [id]);
+check('a poster can edit a request before review starts', await editStory(lockTest), 'ok');
+check('but not to a deadline in the past', await attempt(ama, `update needs set deadline = current_date - 1 where id = $1`, [lockTest]),
+  'Choose a deadline between today and two years from now, or leave it empty.');
+await as(trust, `select set_need_checks($1, p_identity => true)`, [lockTest]);
+check('once a check is ticked it is locked', await editStory(lockTest), "The Trust Team has started checking this request, so it can't be changed now.");
+await as(trust, `select set_need_checks($1, p_document => true, p_payee => true)`, [lockTest]);
+await as(trust, `select set_need_verification($1, 'verified', 'All confirmed.')`, [lockTest]);
+check('a verified request cannot be changed',
+  [await editStory(lockTest), await attempt(ama, `update needs set title = 'Something else' where id = $1`, [lockTest])],
+  Array(2).fill("A verified request can't be changed, so donors know they are giving to what was checked."));
+check('the story is still the one that was checked', (await admin(`select story from needs where id = $1`, [lockTest]))[0].story, 'Changed story');
+const lockRejected = await postAs(ama, { title: 'Lock test 2' });
+await as(trust, `select set_need_verification($1, 'rejected', 'Wrong amount')`, [lockRejected]);
+check('a rejected request is changed by resubmitting', await editStory(lockRejected), "Use Fix and resubmit to change a request that wasn't approved.");
+check('resubmitting still works', await resubmit(ama, lockRejected), 'ok');
+check("the Trust Team's own changes are not blocked", await attempt(trust, `select set_need_checks($1, p_payee => false)`, [lockTest]), 'ok');
+
+/* ---------- live updates ---------- */
+check('requests are published for live updates',
+  (await admin(`select tablename from pg_publication_tables where pubname = 'supabase_realtime'`)).map(r => r.tablename), ['needs']);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();
