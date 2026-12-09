@@ -146,6 +146,7 @@ const AppState = {
   contributed:   new Set(),     // ids the user has paid towards
   lastAction:    null,          // the last skip/save, so it can be undone
   activityLog:   [],
+  myRequests:    [],            // the user's own requests from the database, rejected ones included
   review:        null,          // Trust Team: every request, rejected ones included (null until loaded)
   reviewFilter:  'pending',
   reviewDrafts:  new Map(),     // Trust Team: unsaved notes, by request id
@@ -164,6 +165,7 @@ const AppState = {
       contributed: new Set(),
       lastAction: null,
       activityLog: [],
+      myRequests: [],
       review: null,
       reviewFilter: 'pending',
       reviewDrafts: new Map(),

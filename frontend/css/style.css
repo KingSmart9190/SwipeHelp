@@ -3545,6 +3545,139 @@ body.modal-open {
   color: var(--color-text-secondary);
 }
 
+/* ---------- Post a need: private ID and payee sections ---------- */
+.form-section {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px 16px;
+  margin: 0 0 18px;
+  background: var(--color-surface);
+}
+
+.form-section legend {
+  padding: 0 6px;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.form-hint {
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 420px) {
+  .form-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.form-hint-below {
+  margin: 6px 0 0;
+}
+
+.form-optional {
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.form-file {
+  padding: 10px;
+}
+
+/* Review page: the details the checks are made against */
+.review-details {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  font-size: 0.85rem;
+}
+
+.review-details div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+
+.review-details dt {
+  font-weight: 700;
+  min-width: 48px;
+}
+
+.review-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- My Requests: a poster following their requests ---------- */
+.activity-section {
+  margin-bottom: 24px;
+}
+
+.request-track {
+  background: var(--color-surface);
+  border-radius: var(--radius-lg);
+  border-left: 4px solid var(--color-warning);
+  padding: 16px 18px;
+  margin-bottom: 14px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.request-track.is-verified,
+.request-track.is-funded { border-left-color: var(--color-primary); }
+.request-track.is-rejected { border-left-color: #b91c1c; }
+.request-track.is-expired { border-left-color: #9ca3af; }
+
+.request-track h3 {
+  font-size: 1.05rem;
+  font-weight: 800;
+  margin-bottom: 2px;
+}
+
+.request-track .meta {
+  font-size: 0.82rem;
+  color: var(--color-text-secondary);
+  margin-bottom: 10px;
+}
+
+.request-money {
+  font-size: 0.88rem;
+  margin-top: 6px;
+}
+
+.request-stage,
+.request-note {
+  font-size: 0.85rem;
+  color: var(--color-text-secondary);
+  margin-top: 10px;
+  line-height: 1.45;
+}
+
+.request-note {
+  color: var(--color-text);
+}
+
+.review-status.status-funded  { background: var(--color-primary-light); color: var(--color-primary-dark); }
+.review-status.status-expired { background: #f3f4f6; color: #4b5563; }
+
+.empty-state .btn {
+  width: auto;
+  margin-top: 14px;
+  padding: 12px 28px;
+}
+
 /* ---------- Reviewer mode (Trust Team accounts) ----------
    A dark top bar and a "Trust Team" tag, so reviewers always know they are in staff mode, and
    only the review queue: no Discover, Post a need or My Activity. */
