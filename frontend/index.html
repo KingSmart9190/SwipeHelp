@@ -236,28 +236,28 @@
         <div class="section-inner">
           <p class="section-label">Safety first</p>
           <h2 class="section-heading" style="color:#fff;">Built on verified trust</h2>
-          <p class="section-sub" style="color:rgba(255,255,255,0.75);">Every need goes through three layers of
-            verification, and every card shows its verification status.</p>
+          <p class="section-sub" style="color:rgba(255,255,255,0.75);">Our Trust Team runs three checks on every
+            request, and each card shows which ones are done.</p>
           <div class="trust-grid">
             <div class="trust-card">
               <div class="trust-icon">🪪</div>
-              <h4>Verified Identity</h4>
-              <p>Government ID + phone number required for every poster on the platform.</p>
+              <h4>ID Checked</h4>
+              <p>We confirm the person asking for help is who they say they are.</p>
             </div>
             <div class="trust-card">
               <div class="trust-icon">📄</div>
-              <h4>Verified Need</h4>
-              <p>Utility bills, tuition invoices, and hospital receipts reviewed by our moderation team.</p>
+              <h4>Document Checked</h4>
+              <p>Utility bills, school invoices and hospital receipts are reviewed by our Trust Team.</p>
+            </div>
+            <div class="trust-card">
+              <div class="trust-icon">✅</div>
+              <h4>Payee Confirmed</h4>
+              <p>We confirm the school, hospital, landlord or provider that will be paid.</p>
             </div>
             <div class="trust-card">
               <div class="trust-icon">🏫</div>
               <h4>Direct Payment</h4>
               <p>Money goes straight to the institution — school, hospital, landlord. Never to the individual.</p>
-            </div>
-            <div class="trust-card">
-              <div class="trust-icon">🤝</div>
-              <h4>Community Vouched</h4>
-              <p>Friends and references can vouch for a poster to increase donor confidence.</p>
             </div>
           </div>
         </div>
@@ -456,6 +456,7 @@
           </svg>
         </div>
         <span class="brand">SwipeHelp</span>
+        <span class="staff-tag">Trust Team</span>
       </a>
 
       <div class="nav-links">
@@ -479,6 +480,13 @@
             <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
           </svg>
           My Activity
+        </a>
+        <a href="#review" data-nav="page-review" id="dnav-review" hidden>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+            <polyline points="9 12 11 14 15 10" />
+          </svg>
+          Review queue
         </a>
       </div>
 
@@ -512,31 +520,31 @@
           <div class="filter-list" role="group" aria-label="Filter needs by category">
             <button class="filter-item active" data-filter="all" aria-pressed="true">
               <span class="filter-icon" aria-hidden="true">🌍</span>All needs<span class="filter-count"
-                data-count-for="all">5</span>
+                data-count-for="all"></span>
             </button>
             <button class="filter-item" data-filter="Education" aria-pressed="false">
               <span class="filter-icon" aria-hidden="true">🎓</span>Education<span class="filter-count"
-                data-count-for="Education">2</span>
+                data-count-for="Education"></span>
             </button>
             <button class="filter-item" data-filter="Health" aria-pressed="false">
               <span class="filter-icon" aria-hidden="true">🏥</span>Health<span class="filter-count"
-                data-count-for="Health">1</span>
+                data-count-for="Health"></span>
             </button>
             <button class="filter-item" data-filter="Rent" aria-pressed="false">
               <span class="filter-icon" aria-hidden="true">🏠</span>Rent<span class="filter-count"
-                data-count-for="Rent">1</span>
+                data-count-for="Rent"></span>
             </button>
             <button class="filter-item" data-filter="Utilities" aria-pressed="false">
               <span class="filter-icon" aria-hidden="true">💡</span>Utilities<span class="filter-count"
-                data-count-for="Utilities">1</span>
+                data-count-for="Utilities"></span>
             </button>
             <button class="filter-item" data-filter="saved" aria-pressed="false">
               <span class="filter-icon" aria-hidden="true">🔖</span>Saved for later<span class="filter-count"
-                data-count-for="saved">0</span>
+                data-count-for="saved"></span>
             </button>
             <button class="filter-item" data-filter="contributed" aria-pressed="false">
               <span class="filter-icon" aria-hidden="true">💚</span>Contributed<span class="filter-count"
-                data-count-for="contributed">0</span>
+                data-count-for="contributed"></span>
             </button>
           </div>
         </div>
@@ -759,15 +767,86 @@
             </div>
           </div>
           <div class="form-group">
+            <label class="form-label" for="need-deadline">Target deadline <span class="form-optional">(optional)</span></label>
+            <input class="form-control" type="date" id="need-deadline" name="deadline" aria-describedby="need-deadline-hint" />
+            <p class="form-hint form-hint-below" id="need-deadline-hint">The date you need the money by, such as a fee due date.
+              Leave it empty if there's no fixed date.</p>
+          </div>
+          <div class="form-group">
             <label class="form-label" for="need-story">Your story</label>
             <textarea class="form-control" id="need-story" name="story" placeholder="Tell supporters why you need this."
               required></textarea>
           </div>
+
+          <!-- Private: only the poster and the Trust Team can read these -->
+          <fieldset class="form-section">
+            <legend>Your ID</legend>
+            <p class="form-hint">The Trust Team uses this to confirm who you are. Only you and the Trust Team can see it.
+              Donors never do.</p>
+            <div class="form-row">
+              <div>
+                <label class="form-label" for="id-type">Type of ID</label>
+                <select class="form-control" id="id-type" name="id_type" required>
+                  <option value="">Choose…</option>
+                  <option value="ghana_card">Ghana Card</option>
+                  <option value="passport">Passport</option>
+                  <option value="voter_id">Voter ID</option>
+                  <option value="drivers_licence">Driver's licence</option>
+                </select>
+              </div>
+              <div>
+                <label class="form-label" for="id-number">ID number</label>
+                <input class="form-control" type="text" id="id-number" name="id_number" autocomplete="off"
+                  placeholder="e.g. GHA-123456789-0" maxlength="40" required />
+              </div>
+            </div>
+            <label class="form-label" for="id-photo">Photo of your ID</label>
+            <input class="form-control form-file" type="file" id="id-photo" name="id_photo"
+              accept=".jpg,.jpeg,.png,.webp,.pdf" required />
+          </fieldset>
+
+          <fieldset class="form-section">
+            <legend>Who should be paid</legend>
+            <p class="form-hint">Money goes straight to them, never to you. The Trust Team confirms them before your
+              request is verified. Donors don't see these details.</p>
+            <div class="form-row">
+              <div>
+                <label class="form-label" for="payee-type">They are a…</label>
+                <select class="form-control" id="payee-type" name="payee_type" required>
+                  <option value="">Choose…</option>
+                  <option value="school">School or university</option>
+                  <option value="hospital">Hospital or clinic</option>
+                  <option value="landlord">Landlord</option>
+                  <option value="utility">Utility company</option>
+                  <option value="vendor">Shop or supplier</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div>
+                <label class="form-label" for="payee-name">Their name</label>
+                <input class="form-control" type="text" id="payee-name" name="payee_name" maxlength="120"
+                  placeholder="e.g. Accra Academy" required />
+              </div>
+            </div>
+            <div class="form-row">
+              <div>
+                <label class="form-label" for="payee-phone">Their phone number</label>
+                <input class="form-control" type="tel" id="payee-phone" name="payee_phone" autocomplete="off"
+                  placeholder="e.g. 024 123 4567" required />
+              </div>
+              <div>
+                <label class="form-label" for="payee-reference">Reference <span class="form-optional">(optional)</span></label>
+                <input class="form-control" type="text" id="payee-reference" name="payee_reference" maxlength="120"
+                  placeholder="Invoice, student or meter number" />
+              </div>
+            </div>
+          </fieldset>
+
           <div class="upload-zone" id="upload-zone" role="button" tabindex="0" aria-label="Upload proof document">
             <input type="file" id="proof-file" accept=".jpg,.jpeg,.png,.pdf,.webp"
               aria-label="Upload proof document (photo or PDF)" />
             <p>Attach a quote or invoice</p>
-            <span>Photo or PDF. This helps supporters trust your need.</span>
+            <span>Photo or PDF. Your request can only be verified once one is attached.</span>
           </div>
           <div class="upload-preview" id="file-preview">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -836,9 +915,9 @@
             <div class="progress-bar" id="pay-progress-bar" style="width:72.5%;"></div>
           </div>
           <div class="mini-stats">
-            <strong id="pay-mini-pct">72.5% complete</strong>
-            <span id="pay-mini-donors">23 donors</span>
-            <span id="pay-mini-rem">GH₵ 550 to go</span>
+            <strong id="pay-mini-pct"></strong>
+            <span id="pay-mini-donors"></span>
+            <span id="pay-mini-rem"></span>
           </div>
         </div>
 
@@ -931,9 +1010,18 @@
 
         <div class="stat-cards profile-stats" id="profile-stats"></div>
 
-        <section class="profile-section" aria-labelledby="profile-requests-title">
+        <section class="profile-section" id="profile-requests-section" aria-labelledby="profile-requests-title">
           <h3 class="section-title" id="profile-requests-title">Your requests</h3>
           <div id="profile-requests"></div>
+        </section>
+
+        <section class="profile-section" id="profile-trust" aria-labelledby="profile-trust-title" hidden>
+          <h3 class="section-title" id="profile-trust-title">Trust Team</h3>
+          <div class="profile-account">
+            <p>This is a Trust Team account. Reviewers don't post requests or contribute, so nobody reviews a
+              request they have a stake in. To give, use a personal account.</p>
+            <button type="button" class="btn btn-primary" data-nav="page-review">Open review queue</button>
+          </div>
         </section>
 
         <section class="profile-section" aria-labelledby="profile-account-title">
@@ -947,6 +1035,36 @@
     </div><!-- /page-profile -->
 
 
+    <!-- PAGE: TRUST TEAM REVIEW (Trust Team members only) -->
+    <div id="page-review" class="page app-page">
+
+      <!-- The reviewer's home page: no back button, the avatar opens the profile -->
+      <div class="topbar mobile-only review-topbar">
+        <div class="logo-mark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
+          </svg></div>
+        <h2>Review queue <span class="staff-tag">Trust Team</span></h2>
+        <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
+      </div>
+
+      <div class="desktop-page-header">
+        <h2>Review queue</h2>
+      </div>
+
+      <div class="scroll-area">
+        <p class="review-intro">Tick each check as you finish it. A request can be verified once all three are ticked.
+          The note is shown to donors on the card. Pending is shared by the whole team; Verified and Rejected list
+          only the requests you decided, and only you can change them.</p>
+        <div class="review-tabs" id="review-tabs" role="group" aria-label="Show requests">
+          <button type="button" class="review-tab" data-review-filter="pending" aria-pressed="true">Pending <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="verified" aria-pressed="false">Verified by me <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="rejected" aria-pressed="false">Rejected by me <span class="review-count"></span></button>
+        </div>
+        <div id="review-list"></div>
+      </div>
+    </div><!-- /page-review -->
+
+
     <!-- PAGE: ACTIVITY -->
     <div id="page-activity" class="page app-page">
 
@@ -954,18 +1072,17 @@
         <div class="logo-mark"><svg width="22" height="22" viewBox="0 0 24 24" fill="none">
             <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
           </svg></div>
-        <span class="brand-name">My Impact</span>
+        <span class="brand-name" data-activity-title>My Impact</span>
         <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
       <div class="activity-desktop-header">
-        <h2>My Impact</h2>
+        <h2 data-activity-title>My Impact</h2>
         <button type="button" class="avatar" style="width:42px;height:42px;" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
       <div class="scroll-area">
         <div class="stat-cards" id="activity-stats"></div>
-        <p class="section-title">Recent contributions</p>
         <div id="activity-list"></div>
       </div>
 

@@ -18,7 +18,7 @@ const Backend = (() => {
 
   const NEED_COLUMNS = 'id, owner_id, requester_name, title, category, story, story_more, location, goal, '
     + 'amount_raised, donor_count, deadline, payout_to, proof_path, proof_name, proof_type, '
-    + 'verification_status, verified_by, verification_note, created_at';
+    + 'verification_status, verified_by, verification_note, identity_checked, document_checked, payee_checked, created_at';
 
   /* ---------- errors ---------- */
 
@@ -62,6 +62,7 @@ const Backend = (() => {
       name,
       role: profile?.role || authUser.user_metadata?.role || 'donor',
       initials: initialsOf(name),
+      isTrustTeam: !!profile?.is_trust_team,
     };
   }
 
@@ -76,6 +77,8 @@ const Backend = (() => {
     const verified = row.verification_status === 'verified';
     return {
       id:            row.id,
+      status:        row.verification_status,
+      createdAt:     row.created_at ? Date.parse(row.created_at) : undefined,
       ownerId:       row.owner_id,
       title:         row.title,
       name:          row.requester_name,
@@ -93,6 +96,7 @@ const Backend = (() => {
       verified,
       verifiedBy:    verified ? (row.verified_by || 'SwipeHelp Trust Team') : 'Pending review',
       verifiedHow:   row.verification_note || undefined,
+      checks:        { identity: !!row.identity_checked, document: !!row.document_checked, payee: !!row.payee_checked },
       payoutTo:      row.payout_to,
       deadline:      formatDeadline(row.deadline),
       recentDonors:  donations.map(d => ({ name: d.donor_name, amount: Number(d.amount), at: Date.parse(d.created_at) })),
@@ -106,6 +110,22 @@ const Backend = (() => {
     return `${ext} · ${size}`;
   }
 
+  /* The private ID and payee details, shaped for the review page */
+  function detailsFromForm(d, idPhotoUrl) {
+    return {
+      idType: d.idType, idNumber: d.idNumber, idPhotoUrl, idPhotoName: d.idPhoto?.name || null,
+      payeeType: d.payeeType, payeeName: d.payeeName, payeePhone: d.payeePhone, payeeReference: d.payeeReference || null,
+    };
+  }
+
+  function detailsFromRow(row) {
+    if (!row) return null;
+    return {
+      idType: row.id_type, idNumber: row.id_number, idPhotoPath: row.id_photo_path,
+      payeeType: row.payee_type, payeeName: row.payee_name, payeePhone: row.payee_phone, payeeReference: row.payee_reference,
+    };
+  }
+
   /* ---------- demo mode ---------- */
 
   const demo = {
@@ -117,7 +137,7 @@ const Backend = (() => {
       return { id: 'demo-user', name: 'Kofi A.', email, role: 'donor', initials: 'KA' };
     },
     async signOut() {},
-    onSignedOut() {},
+    onAccountChange() {},
     async loadNeeds() { return null; },
     async loadMyState() { return null; },
     async setSaved() {},
@@ -126,7 +146,11 @@ const Backend = (() => {
     async contribute() { return null; },
     async requestCopy() {},
     async proofDownloadUrl() { return null; },
-    async postNeed({ title, category, goal, story, file }, user) {
+    /* Trust Team: demo mode reviews the sample requests in memory */
+    async loadReviewQueue() { return null; },
+    async setNeedChecks() { return null; },
+    async setNeedStatus() {},
+    async postNeed({ title, category, goal, story, deadline, file, details }, user) {
       const parts = (user?.name || 'You').trim().split(/\s+/);
       return {
         id:            Date.now(),
@@ -145,12 +169,14 @@ const Backend = (() => {
         proofUrl:      file ? URL.createObjectURL(file) : null,
         verified:      false,
         verifiedBy:    'Pending review',
+        checks:        { identity: false, document: false, payee: false },
         verifiedHow:   file
           ? 'Document uploaded; awaiting SwipeHelp Trust Team verification.'
           : 'No supporting document attached yet.',
         payoutTo:      'Verified institution / recipient escrow',
+        details:       detailsFromForm(details, details.idPhoto ? URL.createObjectURL(details.idPhoto) : null),
         recentDonors:  [],
-        deadline:      'Open until funded',
+        deadline:      formatDeadline(deadline),
       };
     },
   };
@@ -160,7 +186,7 @@ const Backend = (() => {
   async function userFromSession(session) {
     if (!session) return null;
     const { data: profile, error } = await client
-      .from('profiles').select('full_name, role').eq('id', session.user.id).maybeSingle();
+      .from('profiles').select('full_name, role, is_trust_team').eq('id', session.user.id).maybeSingle();
     failWith(error, 'Could not load your profile.');
     return toUser(session.user, profile);
   }
@@ -194,9 +220,18 @@ const Backend = (() => {
       failAuth(error);
     },
 
-    /* Called when the session ends elsewhere, such as another tab or an expired token */
-    onSignedOut(callback) {
-      client.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT') callback(); });
+    /* The browser keeps one session per site, shared by every window. When another window logs
+       out, or signs in as someone else, this calls back with null or the new user so this window
+       can follow instead of showing one account while acting as another. */
+    onAccountChange(callback) {
+      client.auth.onAuthStateChange((event, session) => {
+        if (event === 'SIGNED_OUT') {
+          callback(null);
+        } else if (event === 'SIGNED_IN' && session) {
+          /* supabase-js asks that its own calls not be awaited inside this handler */
+          setTimeout(() => userFromSession(session).then(callback, () => {}), 0);
+        }
+      });
     },
 
     async loadNeeds() {
@@ -213,17 +248,21 @@ const Backend = (() => {
 
     /* The signed-in user's own lists and history */
     async loadMyState() {
-      const [saved, skipped, gifts, copies] = await Promise.all([
+      const { data: { session } } = await client.auth.getSession();
+      const [saved, skipped, gifts, copies, mine] = await Promise.all([
         client.from('saved_needs').select('need_id').order('created_at', { ascending: true }),
         client.from('skipped_needs').select('need_id'),
         client.from('contributions').select('need_id, amount, created_at, need:needs(title, requester_name)').order('created_at', { ascending: false }),
         client.from('copy_requests').select('need_id'),
+        /* Your own requests, rejected ones included, so you can follow them */
+        client.from('needs').select(NEED_COLUMNS).eq('owner_id', session?.user.id ?? '').order('created_at', { ascending: false }),
       ]);
-      for (const result of [saved, skipped, gifts, copies]) failWith(result.error, 'Could not load your activity. Please try again.');
+      for (const result of [saved, skipped, gifts, copies, mine]) failWith(result.error, 'Could not load your activity. Please try again.');
       return {
         saved:         saved.data.map(r => r.need_id),
         skipped:       skipped.data.map(r => r.need_id),
         copyRequested: copies.data.map(r => r.need_id),
+        myRequests:    mine.data.map(row => toNeed(row)),
         activity:      gifts.data.map(c => ({
           type:   'donation',
           needId: c.need_id,
@@ -263,27 +302,43 @@ const Backend = (() => {
       return { amount: Number(data.amount_raised), donors: data.donor_count };
     },
 
-    async postNeed({ title, category, goal, story, file }, user) {
-      let proof = {};
-      if (file) {
-        const safeName = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
-        const path = `${user.id}/${crypto.randomUUID()}-${safeName}`;
-        const { error } = await client.storage.from('proofs').upload(path, file, { contentType: file.type, upsert: false });
+    /* Uploads go to the private proofs bucket in the user's own folder. The request and its ID and
+       payee details are saved together by post_need(); if that fails, the uploads are removed. */
+    async postNeed({ title, category, goal, story, deadline, file, details }, user) {
+      const uploaded = [];
+      const upload = async (f, kind, failMessage) => {
+        const safeName = f.name.replace(/[^\w.\-]+/g, '_').slice(-80);
+        const path = `${user.id}/${kind}-${crypto.randomUUID()}-${safeName}`;
+        const { error } = await client.storage.from('proofs').upload(path, f, { contentType: f.type, upsert: false });
         if (error) {
           console.error('SwipeHelp upload error:', error);
-          throw new Error(/size|large/i.test(error.message || '')
-            ? 'That file is too large. The limit is 10 MB.'
-            : 'Could not upload your document. Use a photo or PDF and try again.');
+          throw new Error(/size|large/i.test(error.message || '') ? 'That file is too large. The limit is 10 MB.' : failMessage);
         }
-        proof = { proof_path: path, proof_name: file.name.slice(0, 200), proof_type: describeFile(file) };
+        uploaded.push(path);
+        return path;
+      };
+
+      let needId;
+      try {
+        const idPhotoPath = await upload(details.idPhoto, 'id', 'Could not upload the photo of your ID. Use a photo or PDF and try again.');
+        const proofPath = file ? await upload(file, 'doc', 'Could not upload your document. Use a photo or PDF and try again.') : null;
+        const { data, error } = await client.rpc('post_need', {
+          p_title: title, p_category: category, p_story: story, p_goal: goal,
+          p_id_type: details.idType, p_id_number: details.idNumber, p_id_photo_path: idPhotoPath,
+          p_payee_type: details.payeeType, p_payee_name: details.payeeName, p_payee_phone: details.payeePhone,
+          p_payee_reference: details.payeeReference || null,
+          p_proof_path: proofPath, p_proof_name: file ? file.name.slice(0, 200) : null, p_proof_type: file ? describeFile(file) : null,
+          p_deadline: deadline || null,
+        });
+        failWith(error, 'Could not post your need. Please try again.');
+        needId = data;
+      } catch (err) {
+        if (uploaded.length) await client.storage.from('proofs').remove(uploaded);
+        throw err;
       }
-      const { data, error } = await client
-        .from('needs')
-        .insert({ title, category, story, goal, ...proof })
-        .select(NEED_COLUMNS)
-        .single();
-      if (error && proof.proof_path) await client.storage.from('proofs').remove([proof.proof_path]);
-      failWith(error, 'Could not post your need. Please try again.');
+
+      const { data, error } = await client.from('needs').select(NEED_COLUMNS).eq('id', needId).single();
+      failWith(error, 'Your need was posted, but could not be shown yet. Refresh to see it.');
       return toNeed(data);
     },
 
@@ -292,7 +347,38 @@ const Backend = (() => {
       if (!isDuplicate(error)) failWith(error, 'Could not send your request. Please try again.');
     },
 
-    /* A short-lived download link for the uploader's own document */
+    /* ---------- Trust Team ---------- */
+
+    /* Every request, rejected ones included, with the poster's full name (RLS allows this only
+       for the Trust Team), oldest first so the queue is first come, first served */
+    async loadReviewQueue() {
+      const { data, error } = await client
+        .from('needs')
+        .select(`${NEED_COLUMNS}, owner:profiles!needs_owner_id_fkey(full_name), review:need_reviews(reviewer_id, decided_at), `
+          + 'details:need_details(id_type, id_number, id_photo_path, payee_type, payee_name, payee_phone, payee_reference)')
+        .order('created_at', { ascending: true });
+      failWith(error, 'Could not load requests for review. Please try again.');
+      return data.map(row => {
+        const review = Array.isArray(row.review) ? row.review[0] : row.review;
+        const details = Array.isArray(row.details) ? row.details[0] : row.details;
+        return { ...toNeed(row), ownerName: row.owner?.full_name || null, reviewerId: review?.reviewer_id || null, details: detailsFromRow(details) };
+      });
+    },
+
+    /* Returns the request's status afterwards: unticking a check sends a verified request back to pending */
+    async setNeedChecks(needId, { identity = null, document = null, payee = null }) {
+      const { data, error } = await client.rpc('set_need_checks',
+        { p_need_id: needId, p_identity: identity, p_document: document, p_payee: payee });
+      failWith(error, 'Could not save that check. Please try again.');
+      return data;
+    },
+
+    async setNeedStatus(needId, status, note) {
+      const { error } = await client.rpc('set_need_verification', { p_need_id: needId, p_status: status, p_note: note || null });
+      failWith(error, 'Could not update the request. Please try again.');
+    },
+
+    /* A short-lived download link (the uploader's own document, or any document for the Trust Team) */
     async proofDownloadUrl(path, fileName) {
       const { data, error } = await client.storage.from('proofs').createSignedUrl(path, 60, { download: fileName || true });
       failWith(error, 'Could not open the document. Please try again.');

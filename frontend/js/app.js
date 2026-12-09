@@ -22,6 +22,7 @@ const MOCK_NEEDS = [
     proof: 'Fee invoice attached',
     proofType: 'PDF · 240 KB',
     verified: true,
+    checks: { identity: true, document: true, payee: true },
     verifiedBy: 'SwipeHelp Trust Team',
     verifiedHow: 'Requester identity, active enrollment, and official fee obligation were privately confirmed by our review team.',
     payoutTo: 'Verified educational institution (paid directly)',
@@ -46,6 +47,7 @@ const MOCK_NEEDS = [
     proof: 'Utility bill attached',
     proofType: 'PDF · 185 KB',
     verified: true,
+    checks: { identity: true, document: true, payee: true },
     verifiedBy: 'SwipeHelp Trust Team',
     verifiedHow: 'Requester identity and overdue meter balance were privately confirmed against official billing records.',
     payoutTo: 'Verified utility provider (paid directly)',
@@ -69,6 +71,7 @@ const MOCK_NEEDS = [
     proof: 'Medical deposit invoice attached',
     proofType: 'PDF · 310 KB',
     verified: true,
+    checks: { identity: true, document: true, payee: true },
     verifiedBy: 'SwipeHelp Trust Team',
     verifiedHow: 'Requester identity and treatment deposit requirement were privately confirmed with the care provider\'s billing office.',
     payoutTo: 'Verified medical facility (paid directly)',
@@ -93,8 +96,9 @@ const MOCK_NEEDS = [
     proof: 'Tenancy agreement attached',
     proofType: 'JPG · 420 KB',
     verified: false,
+    checks: { identity: true, document: false, payee: false },
     verifiedBy: 'Pending review',
-    verifiedHow: 'Tenancy documentation has been submitted and is currently undergoing private identity and landlord confirmation.',
+    verifiedHow: 'Identity confirmed. The tenancy agreement and landlord are still being checked.',
     payoutTo: 'Verified landlord escrow (upon approval)',
     recentDonors: [
       { name: 'Selorm K.', amount: 50, at: minutesAgo(34) },
@@ -116,6 +120,7 @@ const MOCK_NEEDS = [
     proof: 'Equipment quote attached',
     proofType: 'PDF · 195 KB',
     verified: true,
+    checks: { identity: true, document: true, payee: true },
     verifiedBy: 'SwipeHelp Trust Team',
     verifiedHow: 'Requester identity, student status, and vendor cost estimate were privately confirmed by our review team.',
     payoutTo: 'Approved equipment vendor (paid directly)',
@@ -141,6 +146,10 @@ const AppState = {
   contributed:   new Set(),     // ids the user has paid towards
   lastAction:    null,          // the last skip/save, so it can be undone
   activityLog:   [],
+  myRequests:    [],            // the user's own requests from the database, rejected ones included
+  review:        null,          // Trust Team: every request, rejected ones included (null until loaded)
+  reviewFilter:  'pending',
+  reviewDrafts:  new Map(),     // Trust Team: unsaved notes, by request id
 
   /* Back to a signed-out state */
   reset() {
@@ -156,6 +165,10 @@ const AppState = {
       contributed: new Set(),
       lastAction: null,
       activityLog: [],
+      myRequests: [],
+      review: null,
+      reviewFilter: 'pending',
+      reviewDrafts: new Map(),
     });
   },
 
@@ -165,7 +178,14 @@ const AppState = {
 };
 
 /* ---- Navigation ---- */
+/* Trust Team accounts are reviewer accounts: the giving and posting pages send them to the review queue */
+const DONOR_PAGES = new Set(['page-discover', 'page-post', 'page-activity', 'page-pay']);
+
 function navigate(pageId, options = {}) {
+  if (AppState.user?.isTrustTeam && DONOR_PAGES.has(pageId)) {
+    pageId = 'page-review';
+    options = { onEnter: renderReview };
+  }
   if (pageId === 'page-landing') {
     document.body.classList.remove('state-app');
     document.body.classList.add('state-landing');

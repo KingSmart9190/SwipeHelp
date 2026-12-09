@@ -9,20 +9,35 @@
     location: 'Kumasi', goal: String(goal), amount_raised: String(raised), donor_count: 3, deadline: '2099-01-31',
     payout_to: 'Verified school (paid directly)', proof_path: null, proof_name: 'Fee invoice', proof_type: 'PDF · 240 KB',
     verification_status: 'verified', verified_by: 'SwipeHelp Trust Team', verification_note: 'Checked.',
+    identity_checked: true, document_checked: true, payee_checked: true,
     created_at: new Date(now - id * 1000).toISOString(), ...extra,
   });
 
   const db = {
-    profiles: [{ id: user.id, full_name: 'Kofi Asante', role: 'donor' }],
+    /* window.__trustTeam = true signs in a Trust Team member, who also sees a pending and a rejected request */
+    profiles: [{ id: user.id, full_name: 'Kofi Asante', role: 'donor', is_trust_team: !!window.__trustTeam },
+      { id: 'poster-1', full_name: 'Yaw Kwarteng', role: 'seeker', is_trust_team: false }],
     needs: [
       needRow(1, 'Remote school fees', 'Education', 2000, 1450),
       needRow(2, 'Remote electricity bill', 'Utilities', 480, 320),
       needRow(3, 'Remote rent', 'Rent', 900, 450),
+      ...(window.__trustTeam ? [
+        needRow(4, 'Remote pending rent', 'Rent', 900, 0, { owner_id: 'poster-1', requester_name: 'Yaw K.', donor_count: 0,
+          proof_path: 'poster-1/lease.pdf', proof_name: 'lease.pdf', verification_status: 'pending', verified_by: null,
+          verification_note: null, identity_checked: false, document_checked: false, payee_checked: false }),
+        needRow(5, 'Remote rejected bill', 'Utilities', 300, 0, { owner_id: 'poster-1', requester_name: 'Yaw K.', donor_count: 0,
+          proof_name: null, verification_status: 'rejected', verification_note: 'Duplicate request.',
+          identity_checked: false, document_checked: false, payee_checked: false }),
+      ] : []),
     ],
     contributions: [{ need_id: 2, donor_id: 'someone', donor_name: 'Esi O.', amount: '80', created_at: new Date(now - 5 * 60000).toISOString() }],
     saved_needs: [{ need_id: 3, created_at: new Date(now).toISOString() }],
     skipped_needs: [],
     copy_requests: [],
+    /* The trust-team user rejected request 5 earlier */
+    need_details: window.__trustTeam ? [{ need_id: 4, owner_id: 'poster-1', id_type: 'ghana_card', id_number: 'GHA-725-0', id_photo_path: 'poster-1/id-card.jpg',
+      payee_type: 'landlord', payee_name: 'Mr Owusu', payee_phone: '0241234567', payee_reference: 'Room 4' }] : [],
+    need_reviews: window.__trustTeam ? [{ need_id: 5, reviewer_id: user.id, status: 'rejected' }] : [],
   };
   const calls = [];
   window.__db = db;
@@ -30,6 +45,8 @@
   window.__fail = {};
   window.__session = window.__startSignedIn === false ? null : { user };
   const listeners = [];
+  /* Another window signing in or out: window.__emitAuth('SIGNED_IN', { user: {...} }) */
+  window.__emitAuth = (event, session) => { window.__session = session; listeners.forEach(fn => fn(event, session)); };
 
   const result = (data, error = null) => Promise.resolve({ data: error ? null : data, error });
   const failure = key => {
@@ -71,6 +88,19 @@
         out = out.filter(c => c.donor_id === window.__session?.user.id)
           .map(c => ({ ...c, need: db.needs.find(n => n.id === c.need_id) }));
       }
+      if (table === 'needs' && state.cols.includes('owner:profiles')) {
+        /* Like the real database: needs and profiles are linked three ways, so the embed must name one */
+        if (!state.cols.includes('owner:profiles!needs_owner_id_fkey(')) {
+          return result(null, { code: 'PGRST201', message: "Could not embed because more than one relationship was found for 'needs' and 'profiles'" });
+        }
+        out = out.map(n => ({ ...n, owner: db.profiles.find(p => p.id === n.owner_id) || null }));
+      }
+      if (table === 'needs' && state.cols.includes('details:need_details(')) {
+        out = out.map(n => ({ ...n, details: db.need_details.find(d => d.need_id === n.id) || null }));
+      }
+      if (table === 'needs' && state.cols.includes('review:need_reviews(')) {
+        out = out.map(n => ({ ...n, review: db.need_reviews.find(r => r.need_id === n.id) || null }));
+      }
       if (state.single || state.maybe) return result(out[0] || null);
       return result(out);
     };
@@ -106,6 +136,48 @@
         need.donor_count += 1;
         db.contributions.push({ need_id: need.id, donor_id: window.__session.user.id, donor_name: 'Kofi A.', amount: String(args.p_amount), created_at: new Date().toISOString() });
         return { data: {}, error: null };
+      }
+      /* A new request and its private ID and payee details, saved together */
+      if (name === 'post_need') {
+        const id = 100 + db.needs.length;
+        db.needs.push(needRow(id, args.p_title, args.p_category, args.p_goal, 0, {
+          owner_id: window.__session.user.id, requester_name: 'Kofi A.', story: args.p_story, donor_count: 0,
+          proof_path: args.p_proof_path, proof_name: args.p_proof_name, proof_type: args.p_proof_type,
+          verification_status: 'pending', verified_by: null, verification_note: null,
+          identity_checked: false, document_checked: false, payee_checked: false, created_at: new Date().toISOString(),
+          deadline: args.p_deadline ?? null,
+        }));
+        db.need_details.push({ need_id: id, owner_id: window.__session.user.id, id_type: args.p_id_type, id_number: args.p_id_number,
+          id_photo_path: args.p_id_photo_path, payee_type: args.p_payee_type, payee_name: args.p_payee_name,
+          payee_phone: args.p_payee_phone, payee_reference: args.p_payee_reference });
+        return { data: id, error: null };
+      }
+      /* The Trust Team rules from the migrations */
+      if (name === 'set_need_checks' || name === 'set_need_verification') {
+        const fail = message => ({ data: null, error: { code: 'P0001', message } });
+        if (!db.profiles[0].is_trust_team) return fail('Only the Trust Team can verify needs.');
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        if (!need) return fail('That need does not exist.');
+        const me = window.__session.user.id;
+        const decided = db.need_reviews.find(r => r.need_id === need.id);
+        if (decided && decided.reviewer_id !== me) return fail('Another reviewer decided this request, so only they can change it.');
+        const undecide = () => { db.need_reviews = db.need_reviews.filter(r => r.need_id !== need.id); };
+        const all = () => need.identity_checked && need.document_checked && need.payee_checked;
+        if (name === 'set_need_checks') {
+          if (args.p_document && !need.proof_name) return fail('This request has no document to check.');
+          for (const k of ['identity', 'document', 'payee']) if (args[`p_${k}`] != null) need[`${k}_checked`] = args[`p_${k}`];
+          if (need.verification_status === 'verified' && !all()) {
+            Object.assign(need, { verification_status: 'pending', verified_by: null });
+            undecide();
+          }
+          return { data: need.verification_status, error: null };
+        }
+        if (args.p_status === 'verified' && !all()) return fail('Tick all three checks before verifying.');
+        Object.assign(need, { verification_status: args.p_status, verification_note: args.p_note,
+          verified_by: args.p_status === 'pending' ? null : 'SwipeHelp Trust Team' });
+        undecide();
+        if (args.p_status !== 'pending') db.need_reviews.push({ need_id: need.id, reviewer_id: me, status: args.p_status });
+        return { data: null, error: null };
       }
       return { data: null, error: { message: 'unknown rpc' } };
     },
