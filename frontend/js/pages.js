@@ -89,8 +89,11 @@ function initModals() {
 
   document.getElementById('forgot-password')?.addEventListener('click', (e) => {
     e.preventDefault();
-    showToast('Password reset is not available yet.');
+    document.getElementById('reset-email').value = document.getElementById('login-email').value.trim();
+    openModal('modal-reset');
   });
+  document.querySelectorAll('[data-close-modal]').forEach(btn => btn.addEventListener('click', () => closeModals()));
+  document.querySelectorAll('[data-open-modal]').forEach(btn => btn.addEventListener('click', () => openModal(btn.dataset.openModal)));
 
   // Hero CTAs
   document.getElementById('hero-donate')?.addEventListener('click', () => {
@@ -179,6 +182,7 @@ function setBusy(button, busy, busyLabel) {
 /* Signed in: open the app and, with a backend, load the user's data */
 async function enterApp(user, page = 'page-discover') {
   AppState.user = user;
+  document.getElementById('shared-need').hidden = true;
   updateAvatar();
   const onEnter = page === 'page-post' ? initPostNeed : page === 'page-discover' ? renderDiscover : undefined;
   navigate(page, { onEnter });
@@ -186,6 +190,7 @@ async function enterApp(user, page = 'page-discover') {
     await loadAppData();
     startLiveUpdates();
   }
+  openSharedNeed();
 }
 
 async function loadAppData() {
@@ -230,6 +235,7 @@ async function switchAccount(user) {
 
 function leaveApp(message) {
   stopLiveUpdates();
+  closeProfileEdit();
   AppState.reset();
   updateAvatar();
   setFilter('all');
@@ -397,7 +403,10 @@ function discoverList() {
   if (filter === 'contributed') {
     return contributedIds().filter(id => !AppState.viewPassed.has(id)).map(findNeed);
   }
-  return AppState.needs.filter(n => isOpenInFeed(n) && (filter === 'all' || n.category === filter));
+  const list = AppState.needs.filter(n => isOpenInFeed(n) && (filter === 'all' || n.category === filter));
+  /* A request opened from a shared link comes first, even if it was skipped or saved before */
+  const shared = filter === 'all' && AppState.sharedNeedId ? findNeed(AppState.sharedNeedId) : null;
+  return shared ? [shared, ...list.filter(n => n !== shared)] : list;
 }
 
 function renderDiscover() {
@@ -635,6 +644,10 @@ function buildNeedCard(need) {
     ? '<span class="verif-pill verif-pill-expired">⏰ Expired</span>'
     : '';
 
+  const sharedBadge = need.id === AppState.sharedNeedId
+    ? '<span class="verif-pill verif-pill-shared">🔗 Shared with you</span>'
+    : '';
+
   const givenBadge = AppState.contributed.has(need.id) && givenTo(need.id) > 0
     ? `<span class="verif-pill verif-pill-given">💚 You gave ${formatGHS(givenTo(need.id))}</span>`
     : '';
@@ -695,6 +708,13 @@ function buildNeedCard(need) {
         ${verifBadge}
         ${expiredBadge}
         ${givenBadge}
+        ${sharedBadge}
+        <button type="button" class="card-share" data-action="share" data-no-swipe aria-label="Share this request">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+            <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
+            <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
+          </svg>Share
+        </button>
       </div>
       ${buildCheckChips(need)}
       <div class="verif-explainer ${need.verified ? '' : 'is-pending'}">
@@ -714,6 +734,11 @@ function buildNeedCard(need) {
   `;
 
   initStoryToggle(div);
+
+  div.querySelector('[data-action="share"]').addEventListener('click', (e) => {
+    e.stopPropagation();
+    shareNeed(need);
+  });
 
   div.querySelector('[data-action="download-own"]')?.addEventListener('click', async (e) => {
     e.stopPropagation();
@@ -767,6 +792,7 @@ function handleSwipeRight(card) {
 function handleSwipeLeft(card) {
   const need = needFromCard(card);
   if (!need) return;
+  if (need.id === AppState.sharedNeedId) AppState.sharedNeedId = null;
   /* In the Saved and Contributed views, skipping only moves on; it isn't stored */
   const inView = isSavedView() || isContributedView();
   (inView ? AppState.viewPassed : AppState.skipped).add(need.id);
@@ -779,6 +805,7 @@ function handleSwipeLeft(card) {
 function handleSwipeUp(card) {
   const need = needFromCard(card);
   if (!need) return;
+  if (need.id === AppState.sharedNeedId) AppState.sharedNeedId = null;
   if (isSavedView()) {
     const index = AppState.saved.indexOf(need.id);
     AppState.saved.splice(index, 1);
@@ -923,6 +950,228 @@ async function refreshPayTotals(need) {
   Object.assign(need, fresh);
   if (AppState.currentPage === 'page-pay' && currentPayNeed === need && !paymentInProgress) renderPayTotals(need);
   return true;
+}
+
+/* ============================================================
+   SHARING A REQUEST
+   A link like index.html?need=12 opens that request: at the front of the feed when signed in,
+   or as a preview on the landing page for visitors. The id is kept until they sign in, even
+   across the email confirmation step.
+   ============================================================ */
+const SHARED_KEY = 'swipehelp.sharedNeed';
+
+function shareLink(needId) {
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('need', needId);
+  return url.href;
+}
+
+async function shareNeed(need) {
+  const url = shareLink(need.id);
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: need.title, text: `${need.title}: help ${need.name} on SwipeHelp.`, url });
+      return;
+    } catch (err) {
+      if (err.name === 'AbortError') return; /* they closed the share sheet */
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('Link copied. Paste it into WhatsApp, a text message or anywhere you like.', 'success');
+  } catch {
+    showToast(`Copy this link to share it: ${url}`);
+  }
+}
+
+function rememberSharedNeed(id) {
+  try { localStorage.setItem(SHARED_KEY, String(id)); } catch { /* private mode: this visit only */ }
+}
+function takeSharedNeedId() {
+  try {
+    const id = Number(localStorage.getItem(SHARED_KEY));
+    localStorage.removeItem(SHARED_KEY);
+    return id || null;
+  } catch {
+    return null;
+  }
+}
+
+/* Signed in with a shared link waiting: show that request first */
+function openSharedNeed() {
+  const id = takeSharedNeedId();
+  if (!id || AppState.user?.isTrustTeam) return;
+  if (!findNeed(id)) {
+    showToast('That request is no longer available.');
+    return;
+  }
+  AppState.sharedNeedId = id;
+  setFilter('all');
+  navigate('page-discover', { onEnter: renderDiscover });
+}
+
+/* A visitor opened a shared link: show the request on the landing page */
+async function showSharedPreview(id) {
+  const box = document.getElementById('shared-need');
+  let need = null;
+  try {
+    need = Backend.mode === 'demo' ? findNeed(id) : await Backend.loadPublicNeed(id);
+  } catch { /* nothing to show */ }
+  if (!need || AppState.user) return;
+  const story = need.story.length > 220 ? `${need.story.slice(0, 220).trimEnd()}…` : need.story;
+  const blocked = contributeBlockedReason(need);
+  box.innerHTML = `
+    <div class="shared-need-inner">
+      <p class="shared-label">🔗 Someone shared this request with you</p>
+      <article class="shared-card" aria-labelledby="shared-title">
+        <div class="tag-row">
+          <span class="badge ${categoryBadgeClass(need.category)}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
+          ${need.verified ? '<span class="verif-pill">✔ Verified</span>' : '<span class="verif-pill verif-pill-pending">⏳ Verification pending</span>'}
+        </div>
+        <h2 id="shared-title">${escapeHtml(need.title)}</h2>
+        <p class="meta">${escapeHtml(need.name)} · ${escapeHtml(need.location)}</p>
+        <p class="shared-story">${escapeHtml(story)}</p>
+        ${buildProgressBar(need.amount, need.goal)}
+        <p class="shared-money"><strong>${formatGHS(need.amount)}</strong> raised of ${formatGHS(need.goal)} ·
+          ${need.donors} ${need.donors === 1 ? 'donor' : 'donors'}</p>
+        ${blocked ? `<p class="shared-closed">${escapeHtml(blocked)}</p>` : ''}
+        <div class="shared-actions">
+          <button type="button" class="btn btn-primary" data-shared-join>${blocked ? 'Sign up to help others' : 'Sign up to help'}</button>
+          <button type="button" class="btn btn-outline" data-shared-login>I have an account</button>
+        </div>
+      </article>
+    </div>`;
+  box.querySelector('[data-shared-join]').addEventListener('click', () => { selectRole('donor'); openModal('modal-register'); });
+  box.querySelector('[data-shared-login]').addEventListener('click', () => openModal('modal-login'));
+  box.hidden = false;
+}
+
+/* ============================================================
+   PASSWORD RESET
+   ============================================================ */
+function initPasswordReset() {
+  const resetForm = document.getElementById('reset-form');
+  resetForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = resetForm.email.value.trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showToast('Enter the email address you signed up with.', 'error');
+      resetForm.email.focus();
+      return;
+    }
+    const button = resetForm.querySelector('[type="submit"]');
+    setBusy(button, true, 'Sending…');
+    try {
+      await Backend.requestPasswordReset(email);
+    } catch (err) {
+      showToast(err.message, 'error');
+      return;
+    } finally {
+      setBusy(button, false);
+    }
+    closeModals();
+    showToast(`If there's an account for ${email}, a reset link is on its way. Check your inbox and spam folder.`, 'success');
+  });
+
+  const newForm = document.getElementById('new-password-form');
+  newForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const password = newForm.password.value;
+    if (password.length < 8) {
+      showToast('Password must be at least 8 characters.', 'error');
+      newForm.password.focus();
+      return;
+    }
+    if (newForm.confirm.value !== password) {
+      showToast("The two passwords don't match.", 'error');
+      newForm.confirm.focus();
+      return;
+    }
+    const button = newForm.querySelector('[type="submit"]');
+    setBusy(button, true, 'Saving…');
+    try {
+      await Backend.updatePassword(password);
+    } catch (err) {
+      showToast(err.message, 'error');
+      return;
+    } finally {
+      setBusy(button, false);
+    }
+    newForm.reset();
+    closeModals();
+    showToast('Your password has been changed.', 'success');
+  });
+
+  Backend.onPasswordRecovery(() => openModal('modal-new-password'));
+}
+
+/* ============================================================
+   EDITING YOUR PROFILE
+   ============================================================ */
+function initProfileEdit() {
+  const form   = document.getElementById('profile-edit-form');
+  const toggle = document.getElementById('btn-edit-profile');
+
+  toggle.addEventListener('click', () => {
+    const user = AppState.user;
+    if (!user) return;
+    form.full_name.value = user.name || '';
+    form.querySelectorAll('[name="role"]').forEach(r => { r.checked = r.value === user.role; });
+    /* Trust Team accounts don't post or give, so the choice doesn't apply */
+    document.getElementById('profile-role-field').hidden = !!user.isTrustTeam;
+    form.hidden = false;
+    toggle.hidden = true;
+    toggle.setAttribute('aria-expanded', 'true');
+    form.full_name.focus();
+  });
+  document.getElementById('profile-edit-cancel').addEventListener('click', () => {
+    closeProfileEdit();
+    toggle.focus();
+  });
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const user = AppState.user;
+    const name = form.full_name.value.trim().replace(/\s+/g, ' ');
+    const role = user.isTrustTeam ? user.role : form.querySelector('[name="role"]:checked')?.value;
+    if (name.length < 2) {
+      showToast('Enter your full name.', 'error');
+      form.full_name.focus();
+      return;
+    }
+    if (!role) {
+      showToast("Choose why you're here.", 'error');
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Saving…');
+    let updated;
+    try {
+      updated = await Backend.updateProfile({ name, role }, user);
+    } catch (err) {
+      showToast(err.message, 'error');
+      return;
+    } finally {
+      setBusy(button, false);
+    }
+    const roleChanged = updated.role !== user.role;
+    Object.assign(AppState.user, { name: updated.name, role: updated.role, initials: updated.initials });
+    closeProfileEdit();
+    renderProfile();
+    toggle.focus();
+    showToast(roleChanged
+      ? `Profile saved. My Activity now shows ${updated.role === 'seeker' ? 'your requests' : 'your giving'} first.`
+      : 'Profile saved.', 'success');
+  });
+}
+
+function closeProfileEdit() {
+  const toggle = document.getElementById('btn-edit-profile');
+  document.getElementById('profile-edit-form').hidden = true;
+  toggle.hidden = false;
+  toggle.setAttribute('aria-expanded', 'false');
 }
 
 /* ============================================================
@@ -1297,6 +1546,7 @@ async function submitContribution() {
 
   if (window._updateSidebarImpact) window._updateSidebarImpact();
 
+  if (need.id === AppState.sharedNeedId) AppState.sharedNeedId = null;
   showToast(`💚 ${formatGHS(amount)} contributed! Thank you.`, 'success');
   setTimeout(() => {
     navigate('page-activity', { onEnter: renderActivity });
@@ -1536,6 +1786,8 @@ function buildRequestTracker(need) {
       ${stage === 'paid' ? buildPayoutSummary(payoutOf(need)) : ''}
       <p class="request-stage">${stageText}</p>
       ${note}
+      ${['pending', 'verified'].includes(stage) ? `
+        <button type="button" class="btn btn-outline request-fix" data-share="${need.id}">Share your request</button>` : ''}
       ${stage === 'rejected' && canResubmit ? `
         <button type="button" class="btn btn-outline request-fix" data-resubmit="${need.id}" aria-expanded="false">Fix and resubmit</button>
         <div class="resubmit-slot"></div>` : ''}
@@ -1682,6 +1934,10 @@ function buildResubmitForm(need) {
 
 /* Open and close the resubmit form inside a rejected request */
 function wireRequestTrackers(container) {
+  container.querySelectorAll('[data-share]').forEach(btn => btn.addEventListener('click', () => {
+    const need = myRequests().find(n => n.id === Number(btn.dataset.share));
+    if (need) shareNeed(need);
+  }));
   container.querySelectorAll('[data-resubmit]').forEach(btn => {
     btn.addEventListener('click', () => {
       const need = myRequests().find(n => n.id === Number(btn.dataset.resubmit));
@@ -2335,8 +2591,23 @@ async function renderLandingStats() {
 document.addEventListener('DOMContentLoaded', () => {
   /* Start on the landing page; go straight to the app if already signed in */
   navigate('page-landing');
+
+  /* Opened from a shared link: remember which request, and tidy the address */
+  const sharedId = Number(new URLSearchParams(window.location.search).get('need')) || null;
+  if (sharedId) {
+    rememberSharedNeed(sharedId);
+    history.replaceState(null, '', window.location.pathname + window.location.hash);
+  }
+
   Backend.init()
-    .then(user => { if (user) enterApp(user); })
+    .then(async user => {
+      if (user) {
+        await enterApp(user);
+        if (Backend.isPasswordRecovery) openModal('modal-new-password');
+      } else if (sharedId) {
+        showSharedPreview(sharedId);
+      }
+    })
     .catch(err => showToast(err.message, 'error'));
   Backend.onAccountChange(user => {
     if (!AppState.user) return;
@@ -2350,6 +2621,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initLogin();
   initRegister();
   initModals();
+  initPasswordReset();
+  initProfileEdit();
 
   /* Category chip filters (mobile chips + desktop sidebar filters) */
   initChipFilters();

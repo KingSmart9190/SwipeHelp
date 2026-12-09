@@ -57,10 +57,10 @@ const ANIM = 600;
 /* config.js may hold a real project's keys: unless a test brings its own client, force demo
    mode so the tests never touch a live database */
 const DEMO_CONFIG = `Object.defineProperty(window, 'SWIPEHELP_CONFIG', { configurable: true, get: () => ({ supabaseUrl: '', supabaseAnonKey: '' }), set() {} });`;
-async function load(width = 1440, { app = true, demo = true } = {}) {
+async function load(width = 1440, { app = true, demo = true, query = '' } = {}) {
   await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 900 });
   const injected = demo ? (await send('Page.addScriptToEvaluateOnNewDocument', { source: DEMO_CONFIG })).result.identifier : null;
-  await send('Page.navigate', { url: pathToFileURL(path.join(root, 'index.html')).href });
+  await send('Page.navigate', { url: pathToFileURL(path.join(root, 'index.html')).href + query });
   /* Wait for the app's scripts, not 'complete': that also waits for web fonts, which can be slow */
   let ready = false;
   for (let i = 0; i < 150 && !ready; i++) {
@@ -395,11 +395,11 @@ await test('modals', async () => {
 
 /* ---------- Supabase mode (with the stand-in client from fake-supabase.js) ---------- */
 const fakeClient = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-supabase.js'), 'utf8');
-async function loadRemote({ signedIn = true, width = 1440, trustTeam = false } = {}) {
+async function loadRemote({ signedIn = true, width = 1440, trustTeam = false, query = '' } = {}) {
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__startSignedIn = ${signedIn};\nwindow.__trustTeam = ${trustTeam};\n${fakeClient}`,
   })).result;
-  await load(width, { app: false, demo: false });
+  await load(width, { app: false, demo: false, query });
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
   await sleep(300);
 }
@@ -1034,6 +1034,123 @@ await test('supabase: live updates for the Trust Team', async () => {
     document_checked: false, payee_checked: false, verified_by: null, verification_note: null }); await sleep(900);
   check('a new request is fetched with its poster and joins the queue',
     [await evaluate(`AppState.review.find(n => n.id === 60)?.ownerName`), (await reviewCounts())[0]], ['Yaw Kwarteng', 'Pending (1)']);
+});
+
+/* ---------- Sharing, password reset, profile ---------- */
+await test('sharing a request', async () => {
+  await load();
+  await evaluate(`window.__copied = null; Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.__copied = t; } } })`);
+  const title = await cardTitle();
+  await evaluate(`document.querySelector('.need-card [data-action=share]').click()`); await sleep(200);
+  check('without a share sheet, the link is copied', [await evaluate(`new URL(window.__copied).search`), await lastToast()],
+    ['?need=1', 'Link copied. Paste it into WhatsApp, a text message or anywhere you like.']);
+  check('sharing does not swipe the card', await cardTitle(), title);
+  await evaluate(`window.__shared = null; Object.defineProperty(navigator, 'share', { configurable: true, value: async d => { window.__shared = d; } })`);
+  await evaluate(`document.querySelector('.need-card [data-action=share]').click()`); await sleep(200);
+  check('with one, it opens with the title and link', await evaluate(`[window.__shared.title, new URL(window.__shared.url).search, window.__shared.text]`),
+    [title, '?need=1', `${title}: help Ama M. on SwipeHelp.`]);
+  check('the button has a name', await evaluate(`document.querySelector('.need-card [data-action=share]').getAttribute('aria-label')`), 'Share this request');
+});
+
+await test('supabase: opening a shared link', async () => {
+  await evaluate(`localStorage.clear()`);
+  await loadRemote({ signedIn: false, query: '?need=2' });
+  check('a visitor sees the request on the landing page', [await evaluate(`AppState.currentPage`), await evaluate(`document.getElementById('shared-need').hidden`),
+    await evaluate(`document.getElementById('shared-title').textContent`)], ['page-landing', false, 'Remote electricity bill']);
+  check('and the address is tidied', await evaluate(`location.search`), '');
+  await evaluate(`document.querySelector('[data-shared-join]').click()`); await sleep(200);
+  check('Sign up to help opens sign-up as a donor', [await evaluate(`document.getElementById('modal-register').classList.contains('open')`),
+    await evaluate(`document.querySelector('#register-form [name=role]:checked').value`)], [true, 'donor']);
+  await evaluate(`closeModals(); document.getElementById('login-email').value = 'kofi@example.com'; document.getElementById('login-password').value = 'correct-horse';
+    document.getElementById('login-form').requestSubmit()`); await sleep(800);
+  check('after logging in, it is the first card, marked as shared',
+    [await cardTitle(), await evaluate(`!!document.querySelector('.need-card .verif-pill-shared')`), await evaluate(`document.getElementById('shared-need').hidden`)],
+    ['Remote electricity bill', true, true]);
+
+  await loadRemote({ query: '?need=3' }); await sleep(300);
+  check('signed in, a shared request comes first even if it was saved', await cardTitle(), 'Remote rent');
+  await evaluate(`document.getElementById('btn-pass').click()`); await sleep(700);
+  check('moving past it goes back to the usual feed', [await cardTitle(), await evaluate(`AppState.sharedNeedId`)], ['Remote school fees', null]);
+
+  await loadRemote({ query: '?need=999' }); await sleep(300);
+  check('a request that is gone says so', await lastToast(), 'That request is no longer available.');
+});
+
+await test('my requests: share your own', async () => {
+  await load();
+  await evaluate(`window.__copied = null; Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async t => { window.__copied = t; } } })`);
+  await evaluate(`enterApp({ id: 's1', name: 'Ama Mensah', initials: 'AM', role: 'seeker' })`); await sleep(150);
+  await evaluate(`(async () => { AppState.needs.unshift(await Backend.postNeed({ title: 'Bus fare', category: 'Other', goal: 120, story: 'x', details: { idType: 'passport', idNumber: 'P123456', payeeType: 'vendor', payeeName: 'STC', payeePhone: '0241234567' } }, AppState.user)); navigate('page-activity', { onEnter: renderActivity }); })()`);
+  await sleep(200);
+  await evaluate(`document.querySelector('.request-track [data-share]').click()`); await sleep(200);
+  check('a poster can share their request from My Requests', await evaluate(`new URL(window.__copied).searchParams.get('need') === String(AppState.myRequests[0]?.id ?? AppState.needs[0].id)`), true);
+});
+
+await test('supabase: password reset', async () => {
+  await loadRemote({ signedIn: false });
+  await evaluate(`openModal('modal-login'); document.getElementById('login-email').value = 'kofi@example.com'; document.getElementById('forgot-password').click()`); await sleep(200);
+  check('Forgot password opens the reset form with the email filled in',
+    [await evaluate(`document.getElementById('modal-reset').classList.contains('open')`), await evaluate(`document.getElementById('reset-email').value`)], [true, 'kofi@example.com']);
+  await evaluate(`document.getElementById('reset-email').value = 'not an email'; document.getElementById('reset-form').requestSubmit()`); await sleep(100);
+  check('a bad address is caught', [await lastToast(), (await calls('auth reset')).length], ['Enter the email address you signed up with.', 0]);
+  await evaluate(`document.getElementById('reset-email').value = 'kofi@example.com'; document.getElementById('reset-form').requestSubmit()`); await sleep(300);
+  check('a reset link is requested', (await calls('auth reset')).pop().email, 'kofi@example.com');
+  check('without saying whether the account exists', [await lastToast(), await evaluate(`document.getElementById('modal-reset').classList.contains('open')`)],
+    ["If there's an account for kofi@example.com, a reset link is on its way. Check your inbox and spam folder.", false]);
+  await evaluate(`window.__fail['auth reset'] = { message: 'Email rate limit exceeded' }; openModal('modal-reset'); document.getElementById('reset-email').value = 'kofi@example.com'; document.getElementById('reset-form').requestSubmit()`); await sleep(300);
+  check('a refusal from Supabase is shown', await lastToast(), 'Email rate limit exceeded');
+  await evaluate(`closeModals()`);
+
+  await evaluate(`__emitAuth('PASSWORD_RECOVERY', { user: { id: 'user-1', email: 'kofi@example.com', user_metadata: {} } })`); await sleep(200);
+  check('arriving from the link asks for a new password', await evaluate(`document.getElementById('modal-new-password').classList.contains('open')`), true);
+  const setPw = (a, b) => evaluate(`(() => { const f = document.getElementById('new-password-form'); f.password.value = ${JSON.stringify(a)}; f.confirm.value = ${JSON.stringify(b)}; f.requestSubmit(); })()`);
+  await setPw('short', 'short'); await sleep(100);
+  check('too short is refused', await lastToast(), 'Password must be at least 8 characters.');
+  await setPw('longenough', 'longenougj'); await sleep(100);
+  check('so is a mismatch', [await lastToast(), await evaluate(`document.activeElement.id`)], ["The two passwords don't match.", 'new-password-confirm']);
+  await setPw('longenough', 'longenough'); await sleep(300);
+  check('a matching one is saved', [(await calls('auth updateUser')).pop(), await lastToast(), await evaluate(`document.getElementById('modal-new-password').classList.contains('open')`)],
+    [['password'], 'Your password has been changed.', false]);
+});
+
+await test('supabase: editing your profile', async () => {
+  await loadRemote();
+  await evaluate(`navigate('page-profile', { onEnter: renderProfile })`); await sleep(150);
+  await evaluate(`document.getElementById('btn-edit-profile').click()`); await sleep(100);
+  const form = `document.getElementById('profile-edit-form')`;
+  check('the form opens filled in, at the name', [await evaluate(`${form}.full_name.value`), await evaluate(`${form}.querySelector('[name=role]:checked').value`),
+    await evaluate(`document.activeElement.id`), await evaluate(`document.getElementById('btn-edit-profile').getAttribute('aria-expanded')`)],
+    ['Kofi Asante', 'donor', 'profile-name-input', 'true']);
+  await evaluate(`${form}.full_name.value = ' '; ${form}.requestSubmit()`); await sleep(100);
+  check('a name is required', await lastToast(), 'Enter your full name.');
+  await evaluate(`${form}.full_name.value = '  Kofi   Mensah '; ${form}.querySelector('[name=role][value=seeker]').checked = true; ${form}.requestSubmit()`); await sleep(300);
+  check('the change is saved to the profile', await calls('update profiles'), [{ full_name: 'Kofi Mensah', role: 'seeker' }]);
+  check('and shown everywhere at once',
+    [await evaluate(`AppState.user.name`), await evaluate(`AppState.user.role`), await evaluate(`document.getElementById('profile-name').textContent`),
+     await evaluate(`document.getElementById('desktop-avatar').textContent.trim()`), await evaluate(`${form}.hidden`), await lastToast()],
+    ['Kofi Mensah', 'seeker', 'Kofi Mensah', 'KM', true, 'Profile saved. My Activity now shows your requests first.']);
+  await evaluate(`navigate('page-activity', { onEnter: renderActivity })`); await sleep(150);
+  check('My Activity follows the new choice', await activityTitle(), 'My Requests');
+
+  await evaluate(`window.__fail['update profiles'] = { message: 'boom' }; navigate('page-profile', { onEnter: renderProfile }); document.getElementById('btn-edit-profile').click(); ${form}.requestSubmit()`); await sleep(300);
+  check('a failed save says so and keeps the form open', [await lastToast(), await evaluate(`${form}.hidden`), await evaluate(`AppState.user.name`)],
+    ['Could not save your profile. Please try again.', false, 'Kofi Mensah']);
+
+  await loadRemote({ trustTeam: true });
+  await evaluate(`navigate('page-profile', { onEnter: renderProfile }); document.getElementById('btn-edit-profile').click()`); await sleep(100);
+  check('Trust Team accounts can change their name but have no role to choose', await evaluate(`document.getElementById('profile-role-field').hidden`), true);
+});
+
+await test('new forms fit small screens', async () => {
+  for (const w of [320, 1440]) {
+    await load(w);
+    await evaluate(`navigate('page-profile', { onEnter: renderProfile }); document.getElementById('btn-edit-profile').click()`); await sleep(150);
+    check(`profile form ${w}px fits`, await evaluate(`document.documentElement.scrollWidth <= ${w}`), true);
+    await evaluate(`leaveApp(); openModal('modal-reset')`); await sleep(150);
+    check(`reset form ${w}px fits`, await evaluate(`document.documentElement.scrollWidth <= ${w} && document.querySelector('#modal-reset .modal-box').getBoundingClientRect().right <= ${w}`), true);
+  }
 });
 
 /* ---------- Two windows ---------- */

@@ -6,6 +6,8 @@
    ===================================================== */
 
 const Backend = (() => {
+  /* Opened from a password reset email? Read before supabase-js takes the token out of the URL. */
+  const recoveryLink = /type=recovery/.test(window.location.hash);
   const config     = window.SWIPEHELP_CONFIG || {};
   const configured = Boolean(config.supabaseUrl && config.supabaseAnonKey);
   const client     = configured && window.supabase?.createClient
@@ -160,6 +162,15 @@ const Backend = (() => {
     async clearSkipped() {},
     async contribute() { return null; },
     async needTotals() { return null; },
+    async requestPasswordReset() {
+      throw new Error('Password reset needs a Supabase project. The app is running in demo mode.');
+    },
+    async updatePassword() {},
+    onPasswordRecovery() {},
+    async updateProfile({ name, role }, user) {
+      return { ...user, name, role, initials: initialsOf(name) };
+    },
+    async loadPublicNeed() { return null; },
     watchNeeds() { return () => {}; },
     async requestCopy() {},
     async proofDownloadUrl() { return null; },
@@ -350,6 +361,43 @@ const Backend = (() => {
       return { amount: Number(data.amount_raised), donors: data.donor_count };
     },
 
+    /* Emails a link to choose a new password. It brings them back to this page, signed in. */
+    async requestPasswordReset(email) {
+      const page = window.location;
+      const redirectTo = /^https?:$/.test(page.protocol) ? page.origin + page.pathname : undefined;
+      const { error } = await client.auth.resetPasswordForEmail(email, redirectTo ? { redirectTo } : {});
+      failAuth(error);
+    },
+
+    async updatePassword(password) {
+      const { error } = await client.auth.updateUser({ password });
+      failAuth(error);
+    },
+
+    /* Calls back when a reset link signs someone in (if it happens after the page has loaded) */
+    onPasswordRecovery(callback) {
+      client.auth.onAuthStateChange(event => {
+        if (event === 'PASSWORD_RECOVERY') setTimeout(callback, 0);
+      });
+    },
+
+    async updateProfile({ name, role }) {
+      const { data: { session } } = await client.auth.getSession();
+      if (!session) throw new Error('Log in again to change your profile.');
+      const { data, error } = await client.from('profiles').update({ full_name: name, role })
+        .eq('id', session.user.id).select('full_name, role, is_trust_team').single();
+      failWith(error, 'Could not save your profile. Please try again.');
+      return toUser(session.user, data);
+    },
+
+    /* One request, for a shared link: anyone can read requests that weren't rejected */
+    async loadPublicNeed(needId) {
+      const { data, error } = await client.from('needs').select(NEED_COLUMNS)
+        .eq('id', needId).neq('verification_status', 'rejected').maybeSingle();
+      if (error || !data) return null;
+      return toNeed(data);
+    },
+
     /* Calls back with { type: 'INSERT' | 'UPDATE' | 'DELETE', id, need } whenever a request the
        user may read changes, in any window or on any device. Returns a function that stops it. */
     watchNeeds(onChange) {
@@ -497,5 +545,5 @@ const Backend = (() => {
     },
   };
 
-  return { mode, ...(mode === 'supabase' ? remote : demo) };
+  return { mode, isPasswordRecovery: mode === 'supabase' && recoveryLink, ...(mode === 'supabase' ? remote : demo) };
 })();

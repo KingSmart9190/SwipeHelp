@@ -97,6 +97,11 @@
         rows.push(row);
         return result(state.single ? row : [row]);
       }
+      if (state.op === 'update') {
+        const changed = rows.filter(match);
+        changed.forEach(r => Object.assign(r, state.payload));
+        return result(state.single ? changed[0] || null : changed);
+      }
       if (state.op === 'delete') {
         db[table] = rows.filter(r => !match(r));
         return result(null);
@@ -132,6 +137,7 @@
       select(cols = '*') { state.cols = cols; if (state.op === 'insert') state.single = false; return builder; },
       insert(payload) { state.op = 'insert'; state.payload = payload; return builder; },
       delete() { state.op = 'delete'; return builder; },
+      update(payload) { state.op = 'update'; state.payload = payload; return builder; },
       eq(col, val) { state.filters.push(['eq', col, val]); return builder; },
       neq(col, val) { state.filters.push(['neq', col, val]); return builder; },
       in(col, vals) { state.filters.push(['in', col, vals]); return builder; },
@@ -258,6 +264,8 @@
         listeners.forEach(fn => fn('SIGNED_OUT', null));
         return { error: null };
       },
+      async resetPasswordForEmail(email, options) { calls.push({ key: 'auth reset', payload: { email, options } }); return { data: {}, error: failure('auth reset') }; },
+      async updateUser(attrs) { calls.push({ key: 'auth updateUser', payload: Object.keys(attrs) }); return { data: {}, error: failure('auth updateUser') }; },
       onAuthStateChange(fn) { listeners.push(fn); return { data: { subscription: { unsubscribe() {} } } }; },
     },
     storage: {
