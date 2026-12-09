@@ -459,6 +459,24 @@ await test('supabase: contributing', async () => {
   check('unexpected errors get a plain message', await lastToast(), 'Your contribution could not be recorded. Please try again.');
 });
 
+await test('supabase: someone else gives while the pay page is open', async () => {
+  await loadRemote();
+  await evaluate(`__db.needs[2].amount_raised = '460'`);
+  await payFor(2); await sleep(300);
+  check('opening the pay page shows what is still needed now',
+    [await evaluate(`document.getElementById('amount-hint').textContent`), await evaluate(`document.getElementById('pay-mini-rem').textContent`)],
+    ['This request needs GH₵ 440 more.', 'GH₵ 440 to go']);
+  await evaluate(`__db.needs[2].amount_raised = '480'; __db.needs[2].donor_count = 4`);
+  await setValue('momo-number', '0240000000'); await setValue('custom-amount', '440');
+  await evaluate(`submitContribution()`); await sleep(500);
+  check('paying the old remainder is refused, and the page catches up instead of contradicting itself',
+    [await lastToast(), await evaluate(`document.getElementById('amount-hint').textContent`), await evaluate(`document.getElementById('pay-mini-donors').textContent`),
+     await evaluate(`AppState.currentPage`), await log()],
+    ['Someone else just gave to this request, so it now needs GH₵ 420 more. Choose your amount again.', 'This request needs GH₵ 420 more.', '4 donors', 'page-pay', 0]);
+  await setValue('custom-amount', '420'); await evaluate(`submitContribution()`); await sleep(800);
+  check('the new remainder goes through', [(await calls('rpc contribute')).pop().p_amount, await evaluate(`AppState.needs[2].amount`)], [420, 900]);
+});
+
 await test('supabase: contributed view and profile', async () => {
   await loadRemote();
   const count = () => evaluate(`document.querySelector('[data-count-for=contributed]').textContent`);

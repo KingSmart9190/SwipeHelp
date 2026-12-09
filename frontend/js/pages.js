@@ -899,6 +899,25 @@ function openPayPage(need) {
   if (!need) return;
   currentPayNeed = need;
   navigate('page-pay', { onEnter: () => renderPayPage(need) });
+  /* The feed may have loaded a while ago: show what is still needed now */
+  refreshPayTotals(need);
+}
+
+/* Fetches the request's current totals. If they changed, updates the request everywhere and
+   redraws the pay page (if it is still open on this request). Returns true when they changed. */
+async function refreshPayTotals(need) {
+  let fresh;
+  try {
+    fresh = await Backend.needTotals(need.id);
+  } catch {
+    return false;
+  }
+  if (!fresh) return false;
+  const changed = fresh.amount !== need.amount || fresh.donors !== need.donors || fresh.paidOutAt !== (need.paidOutAt ?? null);
+  if (!changed) return false;
+  Object.assign(need, fresh);
+  if (AppState.currentPage === 'page-pay' && currentPayNeed === need && !paymentInProgress) renderPayPage(need);
+  return true;
 }
 
 function renderPayPage(need) {
@@ -1101,7 +1120,14 @@ async function submitContribution() {
     paymentInProgress = false;
     btn.disabled = false;
     updateAmountSelection();
-    showToast(err.message, 'error');
+    /* Usually someone else gave while this page was open: catch up so the page and the
+       message agree */
+    if (await refreshPayTotals(need)) {
+      const reason = contributeBlockedReason(need);
+      showToast(reason || `Someone else just gave to this request, so it now needs ${formatGHS(remainingFor(need))} more. Choose your amount again.`, 'error');
+    } else {
+      showToast(err.message, 'error');
+    }
     return;
   }
 

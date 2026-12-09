@@ -159,6 +159,7 @@ const Backend = (() => {
     async setSkipped() {},
     async clearSkipped() {},
     async contribute() { return null; },
+    async needTotals() { return null; },
     async requestCopy() {},
     async proofDownloadUrl() { return null; },
     /* Trust Team: demo mode reviews the sample requests in memory */
@@ -346,6 +347,14 @@ const Backend = (() => {
         .from('needs').select('amount_raised, donor_count').eq('id', needId).single();
       if (readError) return null; // recorded; totals will refresh on next load
       return { amount: Number(data.amount_raised), donors: data.donor_count };
+    },
+
+    /* A request's totals as they are now: others may have given since the page loaded */
+    async needTotals(needId) {
+      const { data, error } = await client
+        .from('needs').select('amount_raised, donor_count, paid_out_at').eq('id', needId).maybeSingle();
+      if (error || !data) return null;
+      return { amount: Number(data.amount_raised), donors: data.donor_count, paidOutAt: data.paid_out_at ? Date.parse(data.paid_out_at) : null };
     },
 
     /* Uploads go to the private proofs bucket in the user's own folder. The request and its ID and
