@@ -3671,6 +3671,85 @@ body.modal-open {
 
 .review-status.status-funded  { background: var(--color-primary-light); color: var(--color-primary-dark); }
 .review-status.status-expired { background: #f3f4f6; color: #4b5563; }
+.review-status.status-paid    { background: #dcfce7; color: #166534; }
+.request-track.is-paid { border-left-color: #166534; }
+
+/* ---------- Payouts: proof the money reached the payee ---------- */
+.payout-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.payout-summary p {
+  flex: 1 1 220px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.payout-amount {
+  margin-top: 10px;
+  font-size: 0.95rem;
+}
+
+.payout-form {
+  margin-top: 14px;
+}
+
+.review-item.is-payout { border-left-color: var(--color-primary); }
+.review-item.is-paid { border-left-color: #166534; }
+
+/* ---------- Resubmitting a rejected request ---------- */
+.request-fix {
+  width: auto;
+  margin-top: 12px;
+  padding: 10px 20px;
+}
+
+.request-fix[hidden] {
+  display: none;
+}
+
+.resubmit-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+.resubmit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.resubmit-actions .btn {
+  width: auto;
+  padding: 12px 24px;
+}
+
+.review-resubmitted {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #fef3c7;
+  color: #78350f;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.review-resubmitted p + p {
+  margin-top: 4px;
+}
 
 .empty-state .btn {
   width: auto;

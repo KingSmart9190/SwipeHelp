@@ -28,6 +28,8 @@
         needRow(5, 'Remote rejected bill', 'Utilities', 300, 0, { owner_id: 'poster-1', requester_name: 'Yaw K.', donor_count: 0,
           proof_name: null, verification_status: 'rejected', verification_note: 'Duplicate request.',
           identity_checked: false, document_checked: false, payee_checked: false }),
+        /* Fully funded and verified by someone else: ready for any reviewer to pay out */
+        needRow(6, 'Remote funded laptop', 'Education', 500, 500, { owner_id: 'poster-1', requester_name: 'Yaw K.' }),
       ] : []),
     ],
     contributions: [{ need_id: 2, donor_id: 'someone', donor_name: 'Esi O.', amount: '80', created_at: new Date(now - 5 * 60000).toISOString() }],
@@ -36,7 +38,11 @@
     copy_requests: [],
     /* The trust-team user rejected request 5 earlier */
     need_details: window.__trustTeam ? [{ need_id: 4, owner_id: 'poster-1', id_type: 'ghana_card', id_number: 'GHA-725-0', id_photo_path: 'poster-1/id-card.jpg',
-      payee_type: 'landlord', payee_name: 'Mr Owusu', payee_phone: '0241234567', payee_reference: 'Room 4' }] : [],
+      payee_type: 'landlord', payee_name: 'Mr Owusu', payee_phone: '0241234567', payee_reference: 'Room 4' },
+    { need_id: 6, owner_id: 'poster-1', id_type: 'passport', id_number: 'P7654321', id_photo_path: 'poster-1/id-pass.jpg',
+      payee_type: 'vendor', payee_name: 'Compu Ghana Ltd', payee_phone: '0302123456', payee_reference: null }] : [],
+    payouts: [],
+    need_resubmissions: [],
     need_reviews: window.__trustTeam ? [{ need_id: 5, reviewer_id: user.id, status: 'rejected' }] : [],
   };
   const calls = [];
@@ -98,6 +104,12 @@
       if (table === 'needs' && state.cols.includes('details:need_details(')) {
         out = out.map(n => ({ ...n, details: db.need_details.find(d => d.need_id === n.id) || null }));
       }
+      if (table === 'needs' && state.cols.includes('payout:payouts(')) {
+        out = out.map(n => ({ ...n, payout: db.payouts.find(p => p.need_id === n.id) || null }));
+      }
+      if (table === 'needs' && state.cols.includes('resubmissions:need_resubmissions(')) {
+        out = out.map(n => ({ ...n, resubmissions: db.need_resubmissions.filter(r => r.need_id === n.id) }));
+      }
       if (table === 'needs' && state.cols.includes('review:need_reviews(')) {
         out = out.map(n => ({ ...n, review: db.need_reviews.find(r => r.need_id === n.id) || null }));
       }
@@ -152,9 +164,34 @@
           payee_phone: args.p_payee_phone, payee_reference: args.p_payee_reference });
         return { data: id, error: null };
       }
+      const fail = message => ({ data: null, error: { code: 'P0001', message } });
+      if (name === 'record_payout') {
+        if (!db.profiles[0].is_trust_team) return fail('Only the Trust Team can record payouts.');
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        if (need.paid_out_at) return fail('This request has already been paid out.');
+        const row = { need_id: need.id, reviewer_id: window.__session.user.id, amount: need.amount_raised, paid_to: args.p_paid_to,
+          reference: args.p_reference, receipt_path: args.p_receipt_path, receipt_name: args.p_receipt_name, paid_at: new Date().toISOString() };
+        db.payouts.push(row);
+        need.paid_out_at = row.paid_at;
+        return { data: row, error: null };
+      }
+      if (name === 'resubmit_need') {
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        if (!need || need.owner_id !== window.__session.user.id) return fail("That request isn't yours.");
+        if (need.verification_status !== 'rejected') return fail("Only a request that wasn't approved can be resubmitted.");
+        db.need_resubmissions.push({ need_id: need.id, rejection_reason: need.verification_note, reply: args.p_reply, created_at: new Date().toISOString() });
+        Object.assign(need, { story: args.p_story, goal: String(args.p_goal), verification_status: 'pending', verified_by: null, verification_note: null,
+          identity_checked: false, document_checked: false, payee_checked: false,
+          ...(args.p_proof_path ? { proof_path: args.p_proof_path, proof_name: args.p_proof_name, proof_type: args.p_proof_type } : {}) });
+        const old = db.need_details.find(d => d.need_id === need.id);
+        db.need_details = db.need_details.filter(d => d.need_id !== need.id);
+        db.need_details.push({ need_id: need.id, owner_id: need.owner_id, id_type: args.p_id_type, id_number: args.p_id_number,
+          id_photo_path: args.p_id_photo_path || old?.id_photo_path, payee_type: args.p_payee_type, payee_name: args.p_payee_name,
+          payee_phone: args.p_payee_phone, payee_reference: args.p_payee_reference });
+        return { data: null, error: null };
+      }
       /* The Trust Team rules from the migrations */
       if (name === 'set_need_checks' || name === 'set_need_verification') {
-        const fail = message => ({ data: null, error: { code: 'P0001', message } });
         if (!db.profiles[0].is_trust_team) return fail('Only the Trust Team can verify needs.');
         const need = db.needs.find(n => n.id === args.p_need_id);
         if (!need) return fail('That need does not exist.');

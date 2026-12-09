@@ -200,6 +200,7 @@ async function loadAppData() {
       contributed: new Set(mine.activity.map(a => a.needId)),
       activityLog: mine.activity,
       myRequests:  mine.myRequests,
+      payouts:     new Map(mine.payouts.map(p => [p.needId, p])),
       viewPassed:  new Set(),
       lastAction:  null,
     });
@@ -349,6 +350,7 @@ function remainingFor(need) {
 /* Why a request can't take money right now, or '' when it can */
 function contributeBlockedReason(need) {
   if (!need) return 'This request is no longer available.';
+  if (need.paidOutAt) return 'This request has been paid out, so it can no longer take contributions.';
   if (isNeedExpired(need.deadline)) return 'This request has expired, so it can no longer take contributions.';
   if (remainingFor(need) <= 0) return 'This request is already fully funded.';
   return '';
@@ -450,7 +452,8 @@ function allowContribute(card) {
 function updateActionButtons(need) {
   const blocked    = contributeBlockedReason(need);
   const contribute = document.getElementById('btn-contribute');
-  contribute.textContent = !blocked ? 'Contribute' : (isNeedExpired(need.deadline) ? 'Expired' : 'Fully funded');
+  contribute.textContent = !blocked ? 'Contribute'
+    : need.paidOutAt ? 'Paid out' : isNeedExpired(need.deadline) ? 'Expired' : 'Fully funded';
   contribute.setAttribute('aria-disabled', blocked ? 'true' : 'false');
   contribute.classList.toggle('is-blocked', !!blocked);
 
@@ -578,7 +581,9 @@ function buildProgressStory(need, expired) {
     const label = days === 0 ? 'Last day' : `${days} ${days === 1 ? 'day' : 'days'} left`;
     time = `<span class="time-left${days <= 7 ? ' is-urgent' : ''}">⏰ ${label}</span>`;
   }
-  const still = remaining <= 0
+  const still = need.paidOutAt
+    ? `Paid out on ${shortDate(need.paidOutAt)}. Thank you to everyone who gave!`
+    : remaining <= 0
     ? 'Fully funded. Thank you to everyone who gave!'
     : expired
       ? `This request closed with ${formatGHS(remaining)} still needed.`
@@ -1257,10 +1262,56 @@ function myRequests() {
   return [...byId.values()].sort((a, b) => (b.createdAt ?? b.id) - (a.createdAt ?? a.id));
 }
 
+/* ---------- payouts ---------- */
+function payoutFor(needId) {
+  return AppState.payouts.get(needId) || (AppState.review || []).find(n => n.id === needId)?.payout || null;
+}
+function payoutOf(need) {
+  return need.payout || payoutFor(need.id);
+}
+function isPaidOut(need) {
+  return !!(need.paidOutAt || payoutOf(need));
+}
+/* Verified, not yet paid, and either fully funded or past its deadline with money raised */
+function payoutDue(need) {
+  return reviewStatus(need) === 'verified' && !isPaidOut(need) && need.amount > 0
+    && (need.amount >= need.goal || isNeedExpired(need.deadline));
+}
+const shortDate = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+/* "GH₵ 480 paid to ECG on Dec 9, 2026 · Ref MP123", with the receipt */
+function buildPayoutSummary(payout) {
+  if (!payout) return '';
+  let receipt = '';
+  if (payout.receiptUrl) {
+    receipt = `<a class="proof-action-btn" href="${payout.receiptUrl}" download="${escapeHtml(payout.receiptName || 'receipt')}">Download receipt</a>`;
+  } else if (payout.receiptPath) {
+    receipt = `<button type="button" class="proof-action-btn" data-receipt="${payout.needId}">Download receipt</button>`;
+  }
+  return `
+    <div class="payout-summary">
+      <p><strong>${formatGHS(payout.amount)} paid to ${escapeHtml(payout.paidTo)}</strong> on ${shortDate(payout.paidAt)} · Ref ${escapeHtml(payout.reference)}</p>
+      ${receipt}
+    </div>`;
+}
+
+function wireReceiptButtons(container) {
+  container.querySelectorAll('[data-receipt]').forEach(btn => btn.addEventListener('click', async () => {
+    const payout = payoutFor(Number(btn.dataset.receipt));
+    if (!payout) return;
+    try {
+      window.location.href = await Backend.receiptDownloadUrl(payout.receiptPath, payout.receiptName);
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  }));
+}
+
 /* Where a request stands, from its poster's point of view: [key, label] */
 function requestStage(need) {
   const status = reviewStatus(need);
   if (status === 'rejected') return ['rejected', 'Not approved'];
+  if (isPaidOut(need)) return ['paid', 'Paid out'];
   if (need.amount >= need.goal) return ['funded', 'Fully funded'];
   if (isNeedExpired(need.deadline)) return ['expired', 'Expired'];
   return status === 'verified' ? ['verified', 'Verified'] : ['pending', 'Pending review'];
@@ -1269,13 +1320,22 @@ function requestStage(need) {
 const STAGE_TEXT = {
   pending:  'The Trust Team is checking your request. Donors can already see it, marked “Verification pending”.',
   verified: 'Donors see your request with the Verified badge.',
-  funded:   'Your goal has been reached. Thank you for using SwipeHelp.',
+  funded:   'Your goal has been reached. The Trust Team will now pay whoever should be paid, and the receipt will appear here.',
+  paid:     'The money went straight to whoever should be paid. The people who gave can see the receipt too.',
   expired:  'The deadline has passed, so donors can no longer give to this request.',
-  rejected: 'Donors can no longer see this request. You can post a new one with the missing details.',
+  rejected: 'Donors can no longer see this request. Fix what the Trust Team asked for and send it back for review.',
 };
+const MAX_RESUBMITS = 3;
 
 function buildRequestTracker(need) {
   const [stage, label] = requestStage(need);
+  const canResubmit = (need.resubmits || 0) < MAX_RESUBMITS;
+  let stageText = STAGE_TEXT[stage];
+  if (stage === 'rejected' && !canResubmit) {
+    stageText = "Donors can no longer see this request. It has been resubmitted three times, so it can't be sent back again. You can post a new request.";
+  } else if (stage === 'expired' && need.amount > 0 && reviewStatus(need) === 'verified') {
+    stageText += ' What was raised will be paid to whoever should be paid, and the receipt will appear here.';
+  }
   const posted = need.createdAt
     ? `Posted ${new Date(need.createdAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} · `
     : '';
@@ -1283,7 +1343,7 @@ function buildRequestTracker(need) {
     ? `<p class="request-note"><strong>${stage === 'rejected' ? 'Reason' : 'Trust Team note'}:</strong> ${escapeHtml(need.verifiedHow)}</p>`
     : '';
   return `
-    <article class="request-track is-${stage}" data-id="${need.id}">
+    <article class="request-track is-${stage}" data-id="${need.id}" tabindex="-1">
       <div class="review-head">
         <span class="badge ${categoryBadgeClass(need.category)}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
         <span class="review-status status-${stage}">${label}</span>
@@ -1294,9 +1354,174 @@ function buildRequestTracker(need) {
         ${buildProgressBar(need.amount, need.goal)}
         <p class="request-money"><strong>${formatGHS(need.amount)}</strong> raised of ${formatGHS(need.goal)} · ${need.donors} ${need.donors === 1 ? 'donor' : 'donors'}</p>
         ${buildCheckChips(need)}`}
-      <p class="request-stage">${STAGE_TEXT[stage]}</p>
+      ${stage === 'paid' ? buildPayoutSummary(payoutOf(need)) : ''}
+      <p class="request-stage">${stageText}</p>
       ${note}
+      ${stage === 'rejected' && canResubmit ? `
+        <button type="button" class="btn btn-outline request-fix" data-resubmit="${need.id}" aria-expanded="false">Fix and resubmit</button>
+        <div class="resubmit-slot"></div>` : ''}
     </article>`;
+}
+
+/* The fixes for a rejected request: everything the Trust Team checks, filled in as it was sent */
+function buildResubmitForm(need) {
+  const d = need.details || {};
+  const id = `resubmit-${need.id}`;
+  const options = (map, chosen) => '<option value="">Choose…</option>'
+    + Object.entries(map).map(([v, label]) => `<option value="${v}"${v === chosen ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
+  const hasPhoto = !!(d.idPhotoPath || d.idPhotoUrl);
+  const docName = hasDocument(need) ? (need.proofFileName || need.proof.replace(/\s+attached$/i, '')) : '';
+  const value = v => escapeHtml(v ?? '');
+
+  const form = document.createElement('form');
+  form.className = 'resubmit-form';
+  form.noValidate = true;
+  form.setAttribute('aria-label', `Fix and resubmit: ${need.title}`);
+  form.innerHTML = `
+    <p class="form-hint">Change what the reason above asks for. The Trust Team checks everything again before your
+      request shows as verified.</p>
+    <div class="form-group">
+      <label class="form-label" for="${id}-story">Your story</label>
+      <textarea class="form-control" id="${id}-story" name="story" rows="4" maxlength="4000">${value(need.story)}</textarea>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="${id}-amount">Amount (GH₵)</label>
+      <input class="form-control" type="number" id="${id}-amount" name="amount" min="1" value="${need.goal}" />
+    </div>
+    <fieldset class="form-section">
+      <legend>Your ID</legend>
+      <div class="form-row">
+        <div>
+          <label class="form-label" for="${id}-id-type">Type of ID</label>
+          <select class="form-control" id="${id}-id-type" name="id_type">${options(ID_TYPES, d.idType)}</select>
+        </div>
+        <div>
+          <label class="form-label" for="${id}-id-number">ID number</label>
+          <input class="form-control" type="text" id="${id}-id-number" name="id_number" maxlength="40" autocomplete="off" value="${value(d.idNumber)}" />
+        </div>
+      </div>
+      <label class="form-label" for="${id}-id-photo">Photo of your ID${hasPhoto ? ' <span class="form-optional">(optional)</span>' : ''}</label>
+      <input class="form-control form-file" type="file" id="${id}-id-photo" name="id_photo" accept=".jpg,.jpeg,.png,.webp,.pdf"
+        ${hasPhoto ? `aria-describedby="${id}-id-photo-hint"` : ''} />
+      ${hasPhoto ? `<p class="form-hint form-hint-below" id="${id}-id-photo-hint">Leave empty to keep the photo you sent before.</p>` : ''}
+    </fieldset>
+    <fieldset class="form-section">
+      <legend>Who should be paid</legend>
+      <div class="form-row">
+        <div>
+          <label class="form-label" for="${id}-payee-type">They are a…</label>
+          <select class="form-control" id="${id}-payee-type" name="payee_type">${options(PAYEE_TYPES, d.payeeType)}</select>
+        </div>
+        <div>
+          <label class="form-label" for="${id}-payee-name">Their name</label>
+          <input class="form-control" type="text" id="${id}-payee-name" name="payee_name" maxlength="120" value="${value(d.payeeName)}" />
+        </div>
+      </div>
+      <div class="form-row">
+        <div>
+          <label class="form-label" for="${id}-payee-phone">Their phone number</label>
+          <input class="form-control" type="tel" id="${id}-payee-phone" name="payee_phone" autocomplete="off" value="${value(d.payeePhone)}" />
+        </div>
+        <div>
+          <label class="form-label" for="${id}-payee-ref">Reference <span class="form-optional">(optional)</span></label>
+          <input class="form-control" type="text" id="${id}-payee-ref" name="payee_reference" maxlength="120" value="${value(d.payeeReference)}" />
+        </div>
+      </div>
+    </fieldset>
+    <div class="form-group">
+      <label class="form-label" for="${id}-proof">Quote or invoice <span class="form-optional">(optional)</span></label>
+      <input class="form-control form-file" type="file" id="${id}-proof" name="proof" accept=".jpg,.jpeg,.png,.webp,.pdf" aria-describedby="${id}-proof-hint" />
+      <p class="form-hint form-hint-below" id="${id}-proof-hint">${docName
+        ? `Leave empty to keep ${escapeHtml(docName)}.`
+        : 'Your request can only be verified once one is attached.'}</p>
+    </div>
+    <div class="form-group">
+      <label class="form-label" for="${id}-reply">Message to the Trust Team <span class="form-optional">(optional)</span></label>
+      <textarea class="form-control" id="${id}-reply" name="reply" rows="2" maxlength="500"
+        placeholder="e.g. I've attached a clearer photo of the invoice."></textarea>
+    </div>
+    <div class="resubmit-actions">
+      <button type="submit" class="btn btn-primary">Resubmit for review</button>
+      <button type="button" class="btn btn-outline" data-resubmit-cancel>Cancel</button>
+    </div>`;
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const amount  = Number(form.amount.value);
+    const story   = form.story.value.trim();
+    const file    = form.proof.files[0] || null;
+    const details = {
+      idType:         form.id_type.value,
+      idNumber:       form.id_number.value.trim(),
+      idPhoto:        form.id_photo.files[0] || null,
+      payeeType:      form.payee_type.value,
+      payeeName:      form.payee_name.value.trim(),
+      payeePhone:     form.payee_phone.value.replace(/[\s-]/g, ''),
+      payeeReference: form.payee_reference.value.trim(),
+    };
+    /* The same rules as posting, except that the ID photo already sent can be kept */
+    const problem = postFormProblem({ title: need.title, amount, story, deadline: null,
+      details: { ...details, idPhoto: details.idPhoto || (hasPhoto ? 'kept' : null) } })
+      || (amount < need.amount ? ['amount', `The amount can't be less than the ${formatGHS(need.amount)} already raised.`] : null);
+    if (problem) {
+      showToast(problem[1], 'error');
+      form[problem[0]]?.focus();
+      return;
+    }
+
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Sending…');
+    let updated;
+    try {
+      updated = await Backend.resubmitNeed(need, { story, goal: amount, file, details, reply: form.reply.value.trim() }, AppState.user);
+    } catch (err) {
+      setBusy(button, false);
+      showToast(err.message, 'error');
+      return;
+    }
+    if (!updated) {
+      /* Demo mode: make the same changes here */
+      updated = Object.assign(need, {
+        story, goal: amount, status: 'pending', verified: false, verifiedBy: 'Pending review', verifiedHow: undefined,
+        checks: { identity: false, document: false, payee: false }, resubmits: (need.resubmits || 0) + 1,
+        details: { ...need.details, ...details, idPhoto: undefined,
+          idPhotoUrl: details.idPhoto ? URL.createObjectURL(details.idPhoto) : need.details?.idPhotoUrl },
+        ...(file ? { proof: `${file.name} attached`, proofFileName: file.name, proofUrl: URL.createObjectURL(file) } : {}),
+      });
+    }
+    /* It is pending again, so it is back in the feed */
+    for (const list of [AppState.myRequests, AppState.needs]) {
+      const i = list.findIndex(n => n.id === updated.id);
+      if (i >= 0) list[i] = updated; else list.push(updated);
+    }
+    showToast('Sent back to the Trust Team for review.', 'success');
+    renderActivity();
+    document.querySelector(`.request-track[data-id="${updated.id}"]`)?.focus();
+  });
+  return form;
+}
+
+/* Open and close the resubmit form inside a rejected request */
+function wireRequestTrackers(container) {
+  container.querySelectorAll('[data-resubmit]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const need = myRequests().find(n => n.id === Number(btn.dataset.resubmit));
+      if (!need) return;
+      const slot = btn.nextElementSibling;
+      const form = buildResubmitForm(need);
+      slot.replaceChildren(form);
+      btn.hidden = true;
+      btn.setAttribute('aria-expanded', 'true');
+      form.story.focus();
+      form.querySelector('[data-resubmit-cancel]').addEventListener('click', () => {
+        slot.replaceChildren();
+        btn.hidden = false;
+        btn.setAttribute('aria-expanded', 'false');
+        btn.focus();
+      });
+    });
+  });
+  wireReceiptButtons(container);
 }
 
 function renderActivity() {
@@ -1337,6 +1562,14 @@ function renderActivity() {
         <button type="button" class="btn btn-primary" data-activity-post>Post a need</button>
       </div>`;
   const gifts = AppState.activityLog;
+  /* Where the money went, shown once per request under its latest gift */
+  const payoutShown = new Set();
+  const giftPayout = entry => {
+    const payout = AppState.payouts.get(entry.needId);
+    if (!payout || payoutShown.has(entry.needId)) return '';
+    payoutShown.add(entry.needId);
+    return buildPayoutSummary(payout);
+  };
   const giftsHtml = gifts.length
     ? gifts.map(entry => `
       <div class="activity-item">
@@ -1344,6 +1577,7 @@ function renderActivity() {
         <div class="activity-info">
           <div class="act-title">${escapeHtml(entry.title)}</div>
           <div class="act-sub">${escapeHtml(entry.name)} · ${entry.ts ? entry.ts.toLocaleDateString() : 'Today'}</div>
+          ${giftPayout(entry)}
         </div>
         <span class="activity-amt">${formatGHS(entry.amount)}</span>
       </div>`).join('')
@@ -1357,6 +1591,7 @@ function renderActivity() {
     ? section('Your requests', requestsHtml) + (gifts.length ? section('Your contributions', giftsHtml) : '')
     : section('Recent contributions', giftsHtml) + (mine.length ? section('Your requests', mine.map(buildRequestTracker).join('')) : '');
   list.querySelector('[data-activity-post]')?.addEventListener('click', () => navigate('page-post', { onEnter: initPostNeed }));
+  wireRequestTrackers(list);
 }
 
 /* ============================================================
@@ -1379,12 +1614,11 @@ function renderProfile() {
   if (user.isTrustTeam) {
     const review = AppState.review;
     const count = tab => (review ? review.filter(n => inReviewTab(n, tab)).length : '–');
-    const decided = review ? count('verified') + count('rejected') : '–';
     document.getElementById('profile-stats').innerHTML = [
       ['Waiting for review', count('pending')],
       ['Verified by you', count('verified')],
       ['Rejected by you', count('rejected')],
-      ['Decided by you', decided],
+      ['Paid out by you', count('paid')],
     ].map(([label, value]) => `
       <div class="stat-card">
         <div class="stat-label">${label}</div>
@@ -1417,7 +1651,7 @@ function renderProfile() {
     list.querySelector('[data-profile-post]').addEventListener('click', () => navigate('page-post', { onEnter: initPostNeed }));
     return;
   }
-  const STAGE_ICONS = { pending: '⏳', verified: '✔', funded: '🎉', expired: '⏰', rejected: '✖' };
+  const STAGE_ICONS = { pending: '⏳', verified: '✔', funded: '🎉', paid: '💸', expired: '⏰', rejected: '✖' };
   list.innerHTML = mine.map(n => `
     <div class="activity-item">
       <div class="activity-icon" aria-hidden="true">${STAGE_ICONS[requestStage(n)[0]]}</div>
@@ -1441,15 +1675,19 @@ const REVIEW_CHECKS = [
 const REVIEW_STATUS_LABELS = { pending: 'Pending', verified: 'Verified', rejected: 'Rejected' };
 const REVIEW_EMPTY = {
   pending:  'Nothing is waiting for review.',
+  payout:   'No funded requests are waiting to be paid out.',
   verified: "You haven't verified any requests yet.",
   rejected: "You haven't rejected any requests.",
+  paid:     "You haven't recorded any payouts yet.",
 };
 
-/* Pending requests are a shared queue. Verified and Rejected show only the requests this reviewer
-   decided: each decision belongs to the person who made it. */
+/* Pending and To pay out are shared queues. The other tabs show only the requests this reviewer
+   decided or paid: each decision and payout belongs to the person who made it. */
 function inReviewTab(need, tab) {
   const status = reviewStatus(need);
   if (tab === 'pending') return status === 'pending';
+  if (tab === 'payout') return payoutDue(need);
+  if (tab === 'paid') return !!need.payout && need.payout.reviewerId === AppState.user?.id;
   return status === tab && !!need.reviewerId && need.reviewerId === AppState.user?.id;
 }
 const REVIEW_SAVED = {
@@ -1546,7 +1784,7 @@ function drawReviewList() {
     list.innerHTML = `<p class="review-empty">${REVIEW_EMPTY[filter]}</p>`;
     return;
   }
-  shown.forEach(n => list.appendChild(buildReviewItem(n)));
+  shown.forEach(n => list.appendChild(filter === 'payout' ? buildPayoutItem(n) : buildReviewItem(n)));
 }
 
 /* Redraw after a change, keeping keyboard focus where the reviewer was. If the request moved to
@@ -1565,8 +1803,22 @@ function redrawReview(needId, selector) {
   (next || document.querySelector('[data-review-filter][aria-pressed="true"]'))?.focus();
 }
 
+/* Why a resubmitted request was rejected before, and what its poster said */
+function buildResubmitHistory(need) {
+  const latest = need.resubmissions?.[0];
+  if (!latest) return '';
+  const times = need.resubmissions.length;
+  return `
+    <div class="review-resubmitted">
+      <p><strong>Resubmitted after being rejected${times > 1 ? ` (${times} times)` : ''}.</strong></p>
+      ${latest.reason ? `<p>Reason given: “${escapeHtml(latest.reason)}”</p>` : ''}
+      <p>${latest.reply ? `The poster says: “${escapeHtml(latest.reply)}”` : 'The poster left no message.'}</p>
+    </div>`;
+}
+
 function buildReviewItem(need) {
   const status  = reviewStatus(need);
+  const paid    = isPaidOut(need);
   const doc     = hasDocument(need);
   const ready   = allChecked(need);
   const id      = `review-${need.id}`;
@@ -1598,26 +1850,27 @@ function buildReviewItem(need) {
       </label>`;
   }).join('');
 
-  const showHint = status !== 'verified' && !ready;
-  const actions = [
+  const showHint = status !== 'verified' && !ready && !paid;
+  const actions = paid ? '' : [
     status !== 'verified' && `<button type="button" class="btn btn-primary" data-review-status="verified" ${ready ? '' : `disabled aria-describedby="${id}-hint"`}>Mark verified</button>`,
     status !== 'rejected' && '<button type="button" class="btn btn-reject" data-review-status="rejected">Reject</button>',
     status !== 'pending' && '<button type="button" class="btn btn-outline" data-review-status="pending">Back to pending</button>',
   ].filter(Boolean).join('');
 
   const el = document.createElement('article');
-  el.className = `review-item is-${status}`;
+  el.className = `review-item is-${paid ? 'paid' : status}`;
   el.dataset.id = need.id;
   el.tabIndex = -1;
   el.setAttribute('aria-labelledby', `${id}-title`);
   el.innerHTML = `
     <div class="review-head">
       <span class="badge ${categoryBadgeClass(need.category)}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
-      <span class="review-status status-${status}">${REVIEW_STATUS_LABELS[status]}</span>
+      <span class="review-status status-${paid ? 'paid' : status}">${paid ? 'Paid out' : REVIEW_STATUS_LABELS[status]}</span>
     </div>
     <h3 id="${id}-title">${escapeHtml(need.title)}</h3>
     <p class="meta">${escapeHtml(who)} · ${escapeHtml(need.location)}${posted}</p>
     <p class="review-facts">Goal ${formatGHS(need.goal)} · ${formatGHS(need.amount)} raised</p>
+    ${status === 'pending' ? buildResubmitHistory(need) : ''}
     <details class="review-story">
       <summary>Read the story</summary>
       <p>${escapeHtml(need.story)}</p>
@@ -1625,6 +1878,9 @@ function buildReviewItem(need) {
     </details>
     <div class="review-doc">${docHtml}</div>
     ${buildReviewDetails(need)}
+    ${paid ? `
+    ${buildPayoutSummary(payoutOf(need))}
+    <p class="review-hint">Paid out, so this review is final.</p>` : `
     <fieldset class="review-checks">
       <legend>Checks</legend>
       ${checksHtml}
@@ -1633,9 +1889,10 @@ function buildReviewItem(need) {
     <textarea id="${id}-note" class="review-note" rows="2" maxlength="500"
       placeholder="e.g. Identity and the fee invoice were confirmed with the school.">${escapeHtml(note)}</textarea>
     <div class="review-actions">${actions}</div>
-    ${showHint ? `<p class="review-hint" id="${id}-hint">Tick all three checks to verify.</p>` : ''}`;
+    ${showHint ? `<p class="review-hint" id="${id}-hint">Tick all three checks to verify.</p>` : ''}`}`;
 
-  el.querySelector('.review-note').addEventListener('input', e => AppState.reviewDrafts.set(need.id, e.target.value));
+  el.querySelector('.review-note')?.addEventListener('input', e => AppState.reviewDrafts.set(need.id, e.target.value));
+  wireReceiptButtons(el);
   el.querySelector('[data-review-download]')?.addEventListener('click', async () => {
     try {
       window.location.href = await Backend.proofDownloadUrl(need.proofPath, need.proofFileName);
@@ -1643,6 +1900,17 @@ function buildReviewItem(need) {
       showToast(err.message, 'error');
     }
   });
+  wireIdPhoto(el, need);
+  el.querySelectorAll('[data-check]').forEach(box => {
+    box.addEventListener('change', () => saveReviewCheck(need, box.dataset.check, box.checked));
+  });
+  el.querySelectorAll('[data-review-status]').forEach(btn => {
+    btn.addEventListener('click', () => saveReviewStatus(need, btn.dataset.reviewStatus, btn));
+  });
+  return el;
+}
+
+function wireIdPhoto(el, need) {
   el.querySelector('[data-review-id-photo]')?.addEventListener('click', async () => {
     try {
       window.location.href = await Backend.proofDownloadUrl(need.details.idPhotoPath, need.details.idPhotoPath.split('/').pop());
@@ -1650,11 +1918,80 @@ function buildReviewItem(need) {
       showToast(err.message, 'error');
     }
   });
-  el.querySelectorAll('[data-check]').forEach(box => {
-    box.addEventListener('change', () => saveReviewCheck(need, box.dataset.check, box.checked));
-  });
-  el.querySelectorAll('[data-review-status]').forEach(btn => {
-    btn.addEventListener('click', () => saveReviewStatus(need, btn.dataset.reviewStatus, btn));
+}
+
+/* A funded (or expired) verified request waiting for the Trust Team to pay whoever should be paid */
+function buildPayoutItem(need) {
+  const id  = `payout-${need.id}`;
+  const who = need.ownerName && need.ownerName !== need.name ? `${need.ownerName} (shown as ${need.name})` : need.name;
+  const why = need.amount >= need.goal
+    ? 'Fully funded'
+    : `Deadline passed with ${formatGHS(need.amount)} of ${formatGHS(need.goal)} raised`;
+
+  const el = document.createElement('article');
+  el.className = 'review-item is-payout';
+  el.dataset.id = need.id;
+  el.tabIndex = -1;
+  el.setAttribute('aria-labelledby', `${id}-title`);
+  el.innerHTML = `
+    <div class="review-head">
+      <span class="badge ${categoryBadgeClass(need.category)}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
+      <span class="review-status status-funded">Ready to pay</span>
+    </div>
+    <h3 id="${id}-title">${escapeHtml(need.title)}</h3>
+    <p class="meta">${escapeHtml(who)} · ${why}</p>
+    <p class="payout-amount">Pay <strong>${formatGHS(need.amount)}</strong> to:</p>
+    ${buildReviewDetails(need)}
+    <form class="payout-form" novalidate>
+      <div class="form-row">
+        <div>
+          <label class="form-label" for="${id}-to">Paid to</label>
+          <input class="form-control" type="text" id="${id}-to" name="paid_to" maxlength="120" value="${escapeHtml(need.details?.payeeName || '')}" />
+        </div>
+        <div>
+          <label class="form-label" for="${id}-ref">Transaction reference</label>
+          <input class="form-control" type="text" id="${id}-ref" name="reference" maxlength="80" autocomplete="off"
+            placeholder="e.g. the MoMo transaction ID" />
+        </div>
+      </div>
+      <label class="form-label" for="${id}-receipt">Receipt</label>
+      <input class="form-control form-file" type="file" id="${id}-receipt" name="receipt" accept=".jpg,.jpeg,.png,.webp,.pdf" />
+      <div class="review-actions"><button type="submit" class="btn btn-primary">Record payout</button></div>
+      <p class="review-hint">Pay ${formatGHS(need.amount)} first, then record it here. Once recorded, the review is final
+        and the poster and everyone who gave can see the receipt.</p>
+    </form>`;
+
+  wireIdPhoto(el, need);
+  const form = el.querySelector('.payout-form');
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const paidTo    = form.paid_to.value.trim();
+    const reference = form.reference.value.trim();
+    const file      = form.receipt.files[0] || null;
+    const problem = paidTo.length < 2 ? ['paid_to', 'Enter who was paid.']
+      : reference.length < 3 ? ['reference', 'Enter the transaction reference from the payment.']
+      : !file ? ['receipt', 'Attach the payment receipt.'] : null;
+    if (problem) {
+      showToast(problem[1], 'error');
+      form[problem[0]].focus();
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Recording…');
+    let payout;
+    try {
+      payout = await Backend.recordPayout(need, { paidTo, reference, file }, AppState.user);
+    } catch (err) {
+      setBusy(button, false);
+      showToast(err.message, 'error');
+      return;
+    }
+    need.payout = payout;
+    need.paidOutAt = payout.paidAt;
+    const inFeed = AppState.needs.find(n => n.id === need.id);
+    if (inFeed) inFeed.paidOutAt = payout.paidAt;
+    showToast('Payout recorded. Everyone who gave can now see the receipt.', 'success');
+    redrawReview(need.id);
   });
   return el;
 }
@@ -1905,7 +2242,9 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!need) return;
     window._updateOtherDonations(need);
     const setT = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-    setT('aside-payout-to', need.payoutTo || 'Verified institution (paid directly)');
+    setT('aside-payout-to', need.paidOutAt
+      ? `Paid out on ${shortDate(need.paidOutAt)}`
+      : need.payoutTo || 'Verified institution (paid directly)');
     const expired = isNeedExpired(need.deadline);
     const deadlineLabel = need.deadline
       ? (expired ? `Expired (${need.deadline})` : need.deadline)

@@ -625,7 +625,7 @@ await test('trust team: reviewing in demo mode', async () => {
   await load();
   await evaluate(`Object.assign(AppState.user, { id: 'reviewer-1', isTrustTeam: true }); navigate('page-review', { onEnter: renderReview })`); await sleep(200);
   check('opens on the shared pending queue; nothing decided by this reviewer yet', [await reviewCounts(), await reviewItems()],
-    [['Pending (1)', 'Verified by me (0)', 'Rejected by me (0)'], ['Rent for December']]);
+    [['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)'], ['Rent for December']]);
   const ticks = () => evaluate(`[...${reviewItem('Rent for December')}.querySelectorAll('[data-check]')].map(c => c.checked)`);
   check('shows the checks done so far', await ticks(), [true, false, false]);
   check('Verify waits for all three', [await evaluate(`${reviewButton('Rent for December', 'verified')}.disabled`),
@@ -648,10 +648,10 @@ await test('trust team: reviewing in demo mode', async () => {
 
   await evaluate(`document.querySelector('[data-review-filter=verified]').click()`); await sleep(100);
   check('Verified by me lists it', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'Verified by me (1)', 'Rejected by me (0)'], ['Rent for December']]);
+    [['Pending (0)', 'To pay out (0)', 'Verified by me (1)', 'Rejected by me (0)', 'Paid by me (0)'], ['Rent for December']]);
   await evaluate(`AppState.user.id = 'reviewer-2'; drawReviewList()`);
   check('another reviewer does not see it at all', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'Verified by me (0)', 'Rejected by me (0)'], []]);
+    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)'], []]);
   await evaluate(`AppState.user.id = 'reviewer-1'; drawReviewList()`);
   await tick('Rent for December', 'payee'); await sleep(100);
   check('unticking a check sends it back to pending', [await lastToast(), await evaluate(`AppState.needs.find(n => n.title === 'Rent for December').verified`)],
@@ -669,11 +669,11 @@ await test('trust team: reviewing in demo mode', async () => {
     ['Rejected. It no longer shows in the feed.', false]);
   await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
   check('and is listed under Rejected', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'Verified by me (0)', 'Rejected by me (1)'], ['Rent for December']]);
+    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)'], ['Rent for December']]);
   await evaluate(`${reviewButton('Rent for December', 'pending')}.click()`); await sleep(100);
   check('back to pending returns it to the feed', await evaluate(`AppState.needs.some(n => n.title === 'Rent for December')`), true);
   await evaluate(`navigate('page-review', { onEnter: renderReview })`); await sleep(100);
-  check('and reopening the page keeps every request', await reviewCounts(), ['Pending (1)', 'Verified by me (0)', 'Rejected by me (0)']);
+  check('and reopening the page keeps every request', await reviewCounts(), ['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)']);
 });
 
 await test('trust team: page fits', async () => {
@@ -691,7 +691,7 @@ await test('supabase: trust team review', async () => {
   await loadRemote({ trustTeam: true });
   check('the profile says who is on the Trust Team', await evaluate(`[AppState.user.isTrustTeam, document.getElementById('dnav-review').hidden]`), [true, false]);
   await evaluate(`document.getElementById('dnav-review').click()`); await sleep(400);
-  check('the queue loads, with the requests this reviewer decided', await reviewCounts(), ['Pending (1)', 'Verified by me (0)', 'Rejected by me (1)']);
+  check('the queue loads, with the requests this reviewer decided', await reviewCounts(), ['Pending (1)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)']);
   check('with the poster\'s full name', await evaluate(`${reviewItem('Remote pending rent')}.querySelector('.meta').textContent.split(' · ')[0]`), 'Yaw Kwarteng (shown as Yaw K.)');
   check('and the ID and payee to check against', await evaluate(`[...${reviewItem('Remote pending rent')}.querySelectorAll('.review-details dd')].map(d => d.textContent)`),
     ['Ghana Card · GHA-725-0', 'Landlord: Mr Owusu · 0241234567 · Ref: Room 4']);
@@ -717,9 +717,9 @@ await test('supabase: trust team review', async () => {
   check('verifying is saved with the note', (await calls('rpc set_need_verification')).pop(), { p_need_id: 4, p_status: 'verified', p_note: null });
   check('and the database agrees', await evaluate(`__db.needs.find(n => n.id === 4).verification_status`), 'verified');
   check('the feed shows it verified', await evaluate(`AppState.needs.find(n => n.id === 4).verified`), true);
-  check('and it moves to Verified by me', await reviewCounts(), ['Pending (0)', 'Verified by me (1)', 'Rejected by me (1)']);
+  check('and it moves to Verified by me', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (1)', 'Rejected by me (1)', 'Paid by me (0)']);
   await evaluate(`__db.need_reviews.find(r => r.need_id === 4).reviewer_id = 'someone-else'; renderReview()`); await sleep(300);
-  check('a request another reviewer decided is not listed', await reviewCounts(), ['Pending (0)', 'Verified by me (0)', 'Rejected by me (1)']);
+  check('a request another reviewer decided is not listed', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)']);
 
   await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
   await evaluate(`${reviewButton('Remote rejected bill', 'pending')}.click()`); await sleep(300);
@@ -747,7 +747,7 @@ await test('trust team: reviewer mode', async () => {
   check('the profile shows review work, not giving',
     [await evaluate(`document.getElementById('profile-role').textContent`), await evaluate(`[...document.querySelectorAll('#profile-stats .stat-label')].map(l => l.textContent)`),
      await evaluate(`[...document.querySelectorAll('#profile-stats .stat-value')].map(l => l.textContent)`), await evaluate(`document.getElementById('profile-requests-section').hidden`)],
-    ['Trust Team reviewer', ['Waiting for review', 'Verified by you', 'Rejected by you', 'Decided by you'], ['1', '0', '0', '0'], true]);
+    ['Trust Team reviewer', ['Waiting for review', 'Verified by you', 'Rejected by you', 'Paid out by you'], ['1', '0', '0', '0'], true]);
   await evaluate(`document.querySelector('#page-profile .desktop-page-header .back-btn').click()`); await sleep(100);
   check('and Back returns to the queue', await evaluate(`AppState.currentPage`), 'page-review');
 
@@ -800,6 +800,11 @@ await test('my activity: someone who needs help', async () => {
   await evaluate(`AppState.myRequests = [{ ...AppState.needs[0], id: 77, title: 'Old request', status: 'rejected', verified: false, verifiedHow: 'The invoice was unreadable.', createdAt: 1 }]; renderActivity()`);
   check('a rejected request explains why', await evaluate(`(() => { const t = [...document.querySelectorAll('.request-track')].find(e => e.querySelector('h3').textContent === 'Old request'); return [t.querySelector('.review-status').textContent, t.querySelector('.request-note').textContent]; })()`),
     ['Not approved', 'Reason: The invoice was unreadable.']);
+  const oldTrack = `[...document.querySelectorAll('.request-track')].find(e => e.querySelector('h3').textContent === 'Old request')`;
+  check('and offers to fix and resubmit it', await evaluate(`${oldTrack}.querySelector('[data-resubmit]').textContent`), 'Fix and resubmit');
+  await evaluate(`AppState.myRequests[0].resubmits = 3; renderActivity()`);
+  check('until it has been resubmitted three times', [await evaluate(`!!${oldTrack}.querySelector('[data-resubmit]')`),
+    await evaluate(`${oldTrack}.querySelector('.request-stage').textContent.includes('resubmitted three times')`)], [false, true]);
   await evaluate(`AppState.addToActivity({ type: 'donation', needId: 1, title: 'School fees', name: 'Ama M.', amount: 10 }); renderActivity()`);
   check('gifts they made are listed after their requests', await sectionTitles(), ['Your requests', 'Your contributions']);
 });
@@ -819,6 +824,137 @@ await test('supabase: following your own requests', async () => {
   check('and shown with the reason', await evaluate(`[document.querySelector('.request-track h3').textContent, document.querySelector('.request-track .request-note').textContent]`),
     ['My rejected request', 'Reason: Invoice unreadable.']);
   check('a rejected request stays out of the feed', await evaluate(`AppState.needs.some(n => n.id === 9)`), false);
+});
+
+
+/* ---------- Payouts ---------- */
+const attach = (selector, name, type = 'application/pdf') => evaluate(`(() => { const dt = new DataTransfer();
+  dt.items.add(new File(['x'], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} })); document.querySelector(${JSON.stringify(selector)}).files = dt.files; })()`);
+
+await test('trust team: paying out in demo mode', async () => {
+  await load();
+  const title = await evaluate(`AppState.needs[1].title`);
+  await evaluate(`Object.assign(AppState.user, { id: 'reviewer-1', isTrustTeam: true }); AppState.needs[1].amount = AppState.needs[1].goal;
+    navigate('page-review', { onEnter: renderReview })`); await sleep(200);
+  check('a funded, verified request waits to be paid out', (await reviewCounts())[1], 'To pay out (1)');
+  await evaluate(`document.querySelector('[data-review-filter=payout]').click()`); await sleep(100);
+  check('listed with the amount to pay', [await reviewItems(), await evaluate(`${reviewItem(title)}.querySelector('.review-status').textContent`),
+    await evaluate(`${reviewItem(title)}.querySelector('.payout-amount').textContent`)], [[title], 'Ready to pay', 'Pay GH₵ 480 to:']);
+  const form = `${reviewItem(title)}.querySelector('.payout-form')`;
+  await evaluate(`${form}.requestSubmit()`); await sleep(100);
+  check('who was paid is required', [await lastToast(), await evaluate(`document.activeElement.name`)], ['Enter who was paid.', 'paid_to']);
+  await evaluate(`${form}.paid_to.value = 'ECG Accra East'; ${form}.reference.value = 'MP241209'; ${form}.requestSubmit()`); await sleep(100);
+  check('and a receipt', [await lastToast(), await evaluate(`document.activeElement.name`)], ['Attach the payment receipt.', 'receipt']);
+  await evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'ecg receipt.pdf', { type: 'application/pdf' })); ${form}.receipt.files = dt.files; ${form}.requestSubmit(); })()`);
+  await sleep(200);
+  check('recording it moves it to Paid by me', [await lastToast(), (await reviewCounts())[1], (await reviewCounts())[4]],
+    ['Payout recorded. Everyone who gave can now see the receipt.', 'To pay out (0)', 'Paid by me (1)']);
+  await evaluate(`document.querySelector('[data-review-filter=paid]').click()`); await sleep(100);
+  check('where it shows the payout and its receipt, and the review is final',
+    [await evaluate(`${reviewItem(title)}.querySelector('.review-status').textContent`),
+     await evaluate(`${reviewItem(title)}.querySelector('.payout-summary p').textContent.startsWith('GH₵ 480 paid to ECG Accra East on ')`),
+     await evaluate(`${reviewItem(title)}.querySelector('.payout-summary a').getAttribute('download')`),
+     await evaluate(`${reviewItem(title)}.querySelectorAll('[data-check], [data-review-status]').length`)],
+    ['Paid out', true, 'ecg receipt.pdf', 0]);
+  check('donors can no longer give to it', await evaluate(`contributeBlockedReason(AppState.needs[1])`),
+    'This request has been paid out, so it can no longer take contributions.');
+});
+
+await test('supabase: paying out', async () => {
+  await loadRemote({ trustTeam: true });
+  await evaluate(`__db.need_resubmissions.push({ need_id: 4, rejection_reason: 'The ID photo was blurry.', reply: 'New photo attached.', created_at: new Date().toISOString() }); renderReview()`); await sleep(300);
+  check('a resubmitted request shows why it was rejected and what the poster said',
+    await evaluate(`[...${reviewItem('Remote pending rent')}.querySelectorAll('.review-resubmitted p')].map(p => p.textContent)`),
+    ['Resubmitted after being rejected.', 'Reason given: “The ID photo was blurry.”', 'The poster says: “New photo attached.”']);
+
+  await evaluate(`document.querySelector('[data-review-filter=payout]').click()`); await sleep(100);
+  const form = `${reviewItem('Remote funded laptop')}.querySelector('.payout-form')`;
+  check('the payee to pay is shown and filled in',
+    [await evaluate(`[...${reviewItem('Remote funded laptop')}.querySelectorAll('.review-details dd')].pop().textContent`), await evaluate(`${form}.paid_to.value`)],
+    ['Shop or supplier: Compu Ghana Ltd · 0302123456', 'Compu Ghana Ltd']);
+  const pay = () => evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'receipt.pdf', { type: 'application/pdf' }));
+    ${form}.reference.value = 'MP123456'; ${form}.receipt.files = dt.files; ${form}.requestSubmit(); })()`);
+
+  await evaluate(`window.__fail['rpc record_payout'] = { code: 'P0001', message: 'This request has already been paid out.' }`);
+  await pay(); await sleep(400);
+  check('if recording fails, it says why and removes the receipt', [await lastToast(), (await calls('remove receipts')).length], ['This request has already been paid out.', 1]);
+
+  await pay(); await sleep(400);
+  const upload = (await calls('upload receipts')).pop();
+  check('the receipt goes in the request\'s folder', [upload.path.startsWith('6/receipt-'), upload.path.endsWith('-receipt.pdf')], [true, true]);
+  check('and the payout is recorded with it', (await calls('rpc record_payout')).pop(),
+    { p_need_id: 6, p_paid_to: 'Compu Ghana Ltd', p_reference: 'MP123456', p_receipt_path: upload.path, p_receipt_name: 'receipt.pdf' });
+  check('it moves to Paid by me', [(await reviewCounts())[1], (await reviewCounts())[4]], ['To pay out (0)', 'Paid by me (1)']);
+  await evaluate(`document.querySelector('[data-review-filter=paid]').click()`); await sleep(100);
+  await evaluate(`${reviewItem('Remote funded laptop')}.querySelector('[data-receipt]').click()`); await sleep(200);
+  check('the receipt opens through a short-lived link', (await calls('sign receipts')).pop(), upload.path);
+  await evaluate(`renderReview()`); await sleep(300);
+  check('and is still there after reloading', [(await reviewCounts())[4], await evaluate(`${reviewItem('Remote funded laptop')}.querySelector('.review-status').textContent`)],
+    ['Paid by me (1)', 'Paid out']);
+});
+
+await test('supabase: donors and posters see where the money went', async () => {
+  await loadRemote();
+  await evaluate(`(() => {
+    const at = new Date().toISOString();
+    __db.contributions.push({ need_id: 2, donor_id: 'user-1', donor_name: 'Kofi A.', amount: '50', created_at: at });
+    __db.needs.find(n => n.id === 2).paid_out_at = at;
+    __db.needs.push({ ...__db.needs[0], id: 9, owner_id: 'user-1', title: 'My paid request', paid_out_at: at });
+    __db.payouts.push({ need_id: 2, reviewer_id: 'r', amount: '480', paid_to: 'ECG Accra East', reference: 'MP1', receipt_path: '2/receipt-a.pdf', receipt_name: 'a.pdf', paid_at: at },
+      { need_id: 9, reviewer_id: 'r', amount: '1450', paid_to: 'Accra Academy', reference: 'MP2', receipt_path: '9/receipt-b.pdf', receipt_name: 'b.pdf', paid_at: at });
+    loadAppData();
+  })()`); await sleep(400);
+  check("payouts are loaded with the user's data", (await calls('select payouts')).length > 0, true);
+  check('a paid-out request takes no more gifts', await evaluate(`contributeBlockedReason(AppState.needs.find(n => n.id === 2))`),
+    'This request has been paid out, so it can no longer take contributions.');
+  await evaluate(`navigate('page-activity', { onEnter: renderActivity })`); await sleep(150);
+  check('a donor sees who was paid under their gift',
+    await evaluate(`document.querySelector('#activity-list .activity-item .payout-summary p').textContent.startsWith('GH₵ 480 paid to ECG Accra East on ')`), true);
+  await evaluate(`document.querySelector('#activity-list .activity-item [data-receipt]').click()`); await sleep(200);
+  check('and can open the receipt', (await calls('sign receipts')).pop(), '2/receipt-a.pdf');
+
+  await evaluate(`AppState.user.role = 'seeker'; renderActivity()`);
+  const track = `[...document.querySelectorAll('.request-track')].find(e => e.querySelector('h3').textContent === 'My paid request')`;
+  check('the poster sees it paid out, with the receipt',
+    [await evaluate(`${track}.querySelector('.review-status').textContent`), await evaluate(`${track}.querySelector('.payout-summary p').textContent.startsWith('GH₵ 1,450 paid to Accra Academy')`),
+     await evaluate(`!!${track}.querySelector('[data-receipt]')`)], ['Paid out', true, true]);
+});
+
+await test('supabase: fixing a rejected request', async () => {
+  await loadRemote();
+  await evaluate(`__db.needs.push({ ...__db.needs[0], id: 9, owner_id: 'user-1', title: 'My rejected request', amount_raised: '0', proof_path: 'user-1/doc-old.pdf', proof_name: 'old.pdf',
+      verification_status: 'rejected', verification_note: 'Invoice unreadable.', identity_checked: false, document_checked: false, payee_checked: false });
+    __db.need_details.push({ need_id: 9, owner_id: 'user-1', id_type: 'voter_id', id_number: 'V123456', id_photo_path: 'user-1/id-old.jpg',
+      payee_type: 'school', payee_name: 'Accra Academy', payee_phone: '0241234567', payee_reference: null });
+    AppState.user.role = 'seeker'; loadAppData()`); await sleep(400);
+  await evaluate(`navigate('page-activity', { onEnter: renderActivity })`); await sleep(150);
+  const track = `[...document.querySelectorAll('.request-track')].find(e => e.querySelector('h3').textContent === 'My rejected request')`;
+  await evaluate(`${track}.querySelector('[data-resubmit]').click()`); await sleep(100);
+  const form = `${track}.querySelector('.resubmit-form')`;
+  check('the form opens filled in with what was sent, at the story',
+    [await evaluate(`[${form}.id_type.value, ${form}.id_number.value, ${form}.payee_name.value, ${form}.amount.value]`), await evaluate(`document.activeElement.name`),
+     await evaluate(`${track}.querySelector('[data-resubmit]').hidden`)],
+    [['voter_id', 'V123456', 'Accra Academy', '2000'], 'story', true]);
+  check('the ID photo and document on record can be kept',
+    await evaluate(`[...${form}.querySelectorAll('.form-hint-below')].map(p => p.textContent.trim())`),
+    ['Leave empty to keep the photo you sent before.', 'Leave empty to keep old.pdf.']);
+  check('every field has a label', await evaluate(`[...${form}.querySelectorAll('input, select, textarea')].every(e => ${form}.querySelector('label[for="' + e.id + '"]'))`), true);
+  await evaluate(`${form}.querySelector('[data-resubmit-cancel]').click()`); await sleep(50);
+  check('Cancel closes it', [await evaluate(`!!${form}`), await evaluate(`document.activeElement.dataset.resubmit`)], [false, '9']);
+
+  await evaluate(`${track}.querySelector('[data-resubmit]').click()`); await sleep(100);
+  await evaluate(`${form}.payee_phone.value = 'call me'; ${form}.requestSubmit()`); await sleep(100);
+  check('the same rules as posting apply', [await lastToast(), await evaluate(`document.activeElement.name`)],
+    ['Enter a phone number for whoever should be paid, like 024 123 4567.', 'payee_phone']);
+  await evaluate(`(() => { const f = ${form}; f.payee_phone.value = '024 765 4321'; f.reply.value = 'Clearer invoice attached.';
+    const dt = new DataTransfer(); dt.items.add(new File(['x'], 'new invoice.pdf', { type: 'application/pdf' })); f.proof.files = dt.files; f.requestSubmit(); })()`);
+  await sleep(600);
+  const sent = (await calls('rpc resubmit_need')).pop();
+  check('it is sent with the fixes, keeping the ID photo',
+    [sent.p_need_id, sent.p_payee_phone, sent.p_reply, sent.p_id_photo_path, sent.p_proof_path.startsWith('user-1/doc-'), sent.p_proof_name],
+    [9, '0247654321', 'Clearer invoice attached.', null, true, 'new invoice.pdf']);
+  check('and goes back for review', [await lastToast(), await evaluate(`${track}.querySelector('.review-status').textContent`),
+    await evaluate(`AppState.needs.some(n => n.id === 9)`)], ['Sent back to the Trust Team for review.', 'Pending review', true]);
 });
 
 /* ---------- Two windows ---------- */

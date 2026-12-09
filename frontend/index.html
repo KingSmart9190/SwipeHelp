@@ -1053,12 +1053,14 @@
 
       <div class="scroll-area">
         <p class="review-intro">Tick each check as you finish it. A request can be verified once all three are ticked.
-          The note is shown to donors on the card. Pending is shared by the whole team; Verified and Rejected list
-          only the requests you decided, and only you can change them.</p>
+          The note is shown to donors on the card. Pending and To pay out are shared by the whole team; the other
+          tabs list only the requests you decided or paid, and only you can change them.</p>
         <div class="review-tabs" id="review-tabs" role="group" aria-label="Show requests">
           <button type="button" class="review-tab" data-review-filter="pending" aria-pressed="true">Pending <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="payout" aria-pressed="false">To pay out <span class="review-count"></span></button>
           <button type="button" class="review-tab" data-review-filter="verified" aria-pressed="false">Verified by me <span class="review-count"></span></button>
           <button type="button" class="review-tab" data-review-filter="rejected" aria-pressed="false">Rejected by me <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="paid" aria-pressed="false">Paid by me <span class="review-count"></span></button>
         </div>
         <div id="review-list"></div>
       </div>
