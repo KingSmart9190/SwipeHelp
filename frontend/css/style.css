@@ -4250,8 +4250,25 @@ body.role-reviewer .staff-tag {
     display: none;
   }
 
+  /* Log in and Get started stay side by side, made compact to fit beside the logo */
+  .lh-inner {
+    gap: 12px;
+  }
+
+  .lh-actions {
+    margin-left: auto;
+    gap: 8px;
+  }
+
+  .lh-actions .lh-login-btn,
   .lh-actions .lh-cta-btn {
-    display: none;
+    padding: 8px 14px;
+    font-size: 0.85rem;
+    white-space: nowrap;
+  }
+
+  .lh-hamburger {
+    margin-left: 0;
   }
 
   .lh-hamburger {
@@ -4279,9 +4296,19 @@ body.role-reviewer .staff-tag {
     margin-bottom: 35px;
   }
 
+  .hero-star-wrapper {
+    margin-bottom: 110px;
+  }
+
+  .hero-star-wrapper .hero-star-wrapper {
+    margin-bottom: 0;
+  }
+
+  /* Below the heart, clear of its outer glow, which reaches about 7% past its box */
   .hero-video-glass-card {
     max-width: 250px;
-    bottom: -28px;
+    top: calc(107% + 14px);
+    bottom: auto;
   }
 
   .steps-grid {
@@ -4344,16 +4371,21 @@ body.role-reviewer .staff-tag {
 }
 
 @media (max-width: 480px) {
+  /* Room for both account buttons: the logo mark alone, and "Get started" without "free" */
+  .lh-logo .brand,
+  .lh-cta-extra {
+    display: none;
+  }
+
   .hero-star-wrapper {
     width: 230px;
     height: 230px;
-    margin-bottom: 30px;
+    margin-bottom: 100px;
   }
 
   .hero-video-glass-card {
     max-width: 220px;
     padding: 7px 9px;
-    bottom: -22px;
   }
 
   .trust-grid {
@@ -4921,4 +4953,93 @@ button.modal-link {
 .sidebar-collapse-trigger .sidebar-collapse-meta {
   white-space: nowrap;
   margin-left: auto;
+}
+
+/* ── Mobile landing menu ────────────────────────────── */
+.lh-menu:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 20px 20px;
+  border-top: 1px solid var(--color-border);
+  background: #fff;
+}
+
+.lh-menu a {
+  padding: 12px 4px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text);
+  text-decoration: none;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.lh-menu a:hover,
+.lh-menu a:focus-visible {
+  color: var(--color-primary);
+}
+
+.lh-menu-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.lh-menu-actions .lh-login-btn,
+.lh-menu-actions .btn {
+  width: 100%;
+  padding: 12px 20px;
+  font-size: 0.95rem;
+}
+
+.lh-hamburger[aria-expanded="true"] {
+  color: var(--color-primary);
+}
+
+@media (min-width: 900px) {
+  .lh-menu {
+    display: none !important;
+  }
+}
+
+/* ── Restoring a saved sign-in ──────────────────────── */
+.boot-loader:not([hidden]) {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: #fff;
+  color: var(--color-text-secondary);
+  font-weight: 600;
+  /* Stays invisible for quick checks (no saved sign-in), but still blocks clicks */
+  opacity: 0;
+  animation: boot-loader-in 0.2s ease 0.3s forwards;
+}
+
+.boot-spinner {
+  width: 36px;
+  height: 36px;
+  border: 3px solid var(--color-primary-light);
+  border-top-color: var(--color-primary);
+  border-radius: 50%;
+  animation: boot-spin 0.8s linear infinite;
+}
+
+@keyframes boot-loader-in {
+  to { opacity: 1; }
+}
+
+@keyframes boot-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boot-spinner {
+    animation-duration: 2.4s;
+  }
 }

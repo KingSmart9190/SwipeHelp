@@ -17,6 +17,11 @@
 </head>
 
 <body class="state-landing">
+  <!-- Covers the page while a saved sign-in is restored, so nothing can be clicked underneath -->
+  <div class="boot-loader" id="boot-loader" role="status" aria-live="polite" hidden>
+    <span class="boot-spinner" aria-hidden="true"></span>
+    <p>Loading SwipeHelp…</p>
+  </div>
   <div class="app-shell">
 
 
@@ -30,7 +35,7 @@
         <div class="lh-inner">
 
           <div class="lh-logo">
-            <div class="logo-mark">
+            <div class="logo-mark" role="img" aria-label="SwipeHelp">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
                 <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
               </svg>
@@ -46,11 +51,12 @@
 
           <div class="lh-actions">
             <button class="lh-login-btn" id="open-login">Log in</button>
-            <button class="btn btn-primary lh-cta-btn" id="open-register">Get started free</button>
+            <button class="btn btn-primary lh-cta-btn" id="open-register">Get started<span class="lh-cta-extra"> free</span></button>
           </div>
 
-          <!-- Mobile hamburger -->
-          <button class="lh-hamburger mobile-only" id="lh-hamburger" aria-label="Log in">
+          <!-- Mobile menu button -->
+          <button class="lh-hamburger mobile-only" id="lh-hamburger" type="button" aria-label="Menu"
+            aria-expanded="false" aria-controls="lh-menu">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="3" y1="6" x2="21" y2="6" />
               <line x1="3" y1="12" x2="21" y2="12" />
@@ -58,6 +64,17 @@
             </svg>
           </button>
         </div>
+
+        <!-- Mobile menu: the landing links and account buttons -->
+        <nav class="lh-menu" id="lh-menu" aria-label="Menu" hidden>
+          <a href="#how-it-works">How it works</a>
+          <a href="#mission">Our mission</a>
+          <a href="#trust">Trust &amp; Safety</a>
+          <div class="lh-menu-actions">
+            <button type="button" class="lh-login-btn" data-menu-open="modal-login">Log in</button>
+            <button type="button" class="btn btn-primary" data-menu-open="modal-register">Get started free</button>
+          </div>
+        </nav>
       </header>
 
 

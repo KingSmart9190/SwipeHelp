@@ -397,9 +397,9 @@ await test('modals', async () => {
 
 /* ---------- Supabase mode (with the stand-in client from fake-supabase.js) ---------- */
 const fakeClient = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-supabase.js'), 'utf8');
-async function loadRemote({ signedIn = true, width = 1440, trustTeam = false, query = '' } = {}) {
+async function loadRemote({ signedIn = true, width = 1440, trustTeam = false, query = '', sessionDelay = 0 } = {}) {
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.__startSignedIn = ${signedIn};\nwindow.__trustTeam = ${trustTeam};\n${fakeClient}`,
+    source: `window.__startSignedIn = ${signedIn};\nwindow.__trustTeam = ${trustTeam};\nwindow.__sessionDelay = ${sessionDelay};\n${fakeClient}`,
   })).result;
   await load(width, { app: false, demo: false, query });
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
@@ -1179,6 +1179,77 @@ await test('supabase: another window changes account', async () => {
     ['Yaw Kwarteng', 'seeker', 'You signed in as Yaw Kwarteng in another window, so this window has switched to that account.']);
   await evaluate(`__emitAuth('SIGNED_OUT', null)`); await sleep(200);
   check('logging out there logs out here', await evaluate(`[AppState.user, AppState.currentPage]`), [null, 'page-landing']);
+});
+
+
+await test('supabase: a slow saved sign-in', async () => {
+  await loadRemote({ sessionDelay: 2000 });
+  const covering = () => evaluate(`(() => { const r = document.getElementById('open-login').getBoundingClientRect();
+    return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('#boot-loader') !== null; })()`);
+  check('while it loads, the page is covered', [await evaluate(`!document.getElementById('boot-loader').hidden`), await covering()], [true, true]);
+  check('and says it is loading', await evaluate(`document.getElementById('boot-loader').textContent.trim()`), 'Loading SwipeHelp…');
+  /* Even if Log in opens somehow, the saved account closes it rather than hiding behind it */
+  await evaluate(`openModal('modal-login')`);
+  await sleep(2200);
+  check('the saved account opens with nothing left over it',
+    [await evaluate(`AppState.currentPage`), await evaluate(`document.querySelectorAll('.modal-overlay.open').length`), await evaluate(`document.getElementById('boot-loader').hidden`)],
+    ['page-discover', 0, true]);
+
+  await loadRemote({ signedIn: false });
+  check('with no saved sign-in, the landing page is usable', [await evaluate(`AppState.currentPage`), await evaluate(`document.getElementById('boot-loader').hidden`)], ['page-landing', true]);
+});
+
+await test('mobile landing header and hero', async () => {
+  for (const w of [320, 375, 414, 768]) {
+    await load(w, { app: false });
+    const m = await evaluate(`(() => {
+      const shown = id => document.getElementById(id).getClientRects().length > 0;
+      const inner = document.querySelector('.lh-inner');
+      document.querySelectorAll('.hero-video-glass-card').forEach(c => c.style.animation = 'none');
+      const heart = document.querySelector('.star-backdrop-ambient').getBoundingClientRect();
+      const card = document.querySelector('.hero-video-glass-card').getBoundingClientRect();
+      const hero = document.querySelector('.hero-section').getBoundingClientRect();
+      return [shown('open-login') && shown('open-register'), inner.scrollWidth <= inner.clientWidth, card.top >= heart.bottom - 2, card.bottom <= hero.bottom];
+    })()`);
+    check(`${w}px: Log in and Get started both show, fit, and the impact card sits below the heart`, m, [true, true, true, true]);
+  }
+});
+
+await test('mobile landing menu', async () => {
+  await load(375, { app: false });
+  const menuState = () => evaluate(`[!document.getElementById('lh-menu').hidden, document.getElementById('lh-hamburger').getAttribute('aria-expanded'),
+    document.querySelectorAll('.modal-overlay.open').length]`);
+  check('starts closed', await menuState(), [false, 'false', 0]);
+  check('the button is named Menu', await evaluate(`document.getElementById('lh-hamburger').getAttribute('aria-label')`), 'Menu');
+  await evaluate(`document.getElementById('lh-hamburger').click()`);
+  check('the button opens the menu, not Log in', await menuState(), [true, 'true', 0]);
+  check('the menu holds the page links and account buttons', await evaluate(`[...document.querySelectorAll('#lh-menu a, #lh-menu button')].map(e => e.textContent.trim())`),
+    ['How it works', 'Our mission', 'Trust & Safety', 'Log in', 'Get started free']);
+  check('menu 375px fits', await evaluate(`document.getElementById('lh-menu').scrollWidth <= 375`), true);
+  await evaluate(`document.getElementById('lh-hamburger').click()`);
+  check('pressing it again closes it', await menuState(), [false, 'false', 0]);
+
+  await evaluate(`document.getElementById('lh-hamburger').click(); document.querySelector('#lh-menu a[href="#mission"]').click()`);
+  check('choosing a link closes it', await menuState(), [false, 'false', 0]);
+
+  await evaluate(`document.getElementById('lh-hamburger').click()`);
+  await key('Escape', 'Escape', 27);
+  check('Escape closes it and returns to the button', [await menuState(), await evaluate(`document.activeElement.id`)], [[false, 'false', 0], 'lh-hamburger']);
+
+  await evaluate(`document.getElementById('lh-hamburger').click(); document.querySelector('.hero-section').click()`);
+  check('tapping outside closes it', await menuState(), [false, 'false', 0]);
+
+  await evaluate(`document.getElementById('lh-hamburger').click(); document.querySelector('[data-menu-open="modal-login"]').click()`);
+  check('Log in in the menu opens Log in', [await menuState(), await evaluate(`document.getElementById('modal-login').classList.contains('open')`)], [[false, 'false', 1], true]);
+  await evaluate(`closeModals()`);
+  await evaluate(`document.getElementById('lh-hamburger').click(); document.querySelector('[data-menu-open="modal-register"]').click()`);
+  check('Get started opens sign up', await evaluate(`document.getElementById('modal-register').classList.contains('open')`), true);
+  await evaluate(`closeModals()`);
+
+  await evaluate(`document.getElementById('lh-hamburger').click()`);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await sleep(200);
+  check('growing to desktop closes it', [await menuState(), await evaluate(`getComputedStyle(document.getElementById('lh-menu')).display`)], [[false, 'false', 0], 'none']);
 });
 
 check('no script errors on the page', pageErrors, []);
