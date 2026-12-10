@@ -147,9 +147,11 @@ const AppState = {
   lastAction:    null,          // the last skip/save, so it can be undone
   activityLog:   [],
   myRequests:    [],            // the user's own requests from the database, rejected ones included
+  payouts:       new Map(),     // proof of payment for your requests and the ones you gave to, by request id
   review:        null,          // Trust Team: every request, rejected ones included (null until loaded)
   reviewFilter:  'pending',
   reviewDrafts:  new Map(),     // Trust Team: unsaved notes, by request id
+  sharedNeedId:  null,          // a request opened from a shared link, shown first in the feed
 
   /* Back to a signed-out state */
   reset() {
@@ -166,9 +168,11 @@ const AppState = {
       lastAction: null,
       activityLog: [],
       myRequests: [],
+      payouts: new Map(),
       review: null,
       reviewFilter: 'pending',
       reviewDrafts: new Map(),
+      sharedNeedId: null,
     });
   },
 

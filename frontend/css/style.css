@@ -3671,6 +3671,247 @@ body.modal-open {
 
 .review-status.status-funded  { background: var(--color-primary-light); color: var(--color-primary-dark); }
 .review-status.status-expired { background: #f3f4f6; color: #4b5563; }
+.review-status.status-paid    { background: #dcfce7; color: #166534; }
+.request-track.is-paid { border-left-color: #166534; }
+
+/* ---------- Payouts: proof the money reached the payee ---------- */
+.payout-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.payout-summary p {
+  flex: 1 1 220px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.payout-amount {
+  margin-top: 10px;
+  font-size: 0.95rem;
+}
+
+.payout-form {
+  margin-top: 14px;
+}
+
+.review-item.is-payout { border-left-color: var(--color-primary); }
+.review-item.is-paid { border-left-color: #166534; }
+
+/* ---------- Sharing a request ---------- */
+.card-share {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 5px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.card-share:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.verif-pill-shared {
+  background: #e0f2fe;
+  color: #075985;
+}
+
+.shared-need {
+  padding: 28px 20px 8px;
+}
+
+.shared-need[hidden] {
+  display: none;
+}
+
+.shared-need-inner {
+  max-width: 620px;
+  margin: 0 auto;
+}
+
+.shared-label {
+  margin-bottom: 10px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--color-primary-dark);
+}
+
+.shared-card {
+  padding: 20px 22px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.08);
+}
+
+.shared-card h2 {
+  margin: 10px 0 2px;
+  font-size: 1.35rem;
+  font-weight: 800;
+}
+
+.shared-card .meta {
+  font-size: 0.88rem;
+  color: var(--color-text-secondary);
+}
+
+.shared-story {
+  margin: 12px 0 14px;
+  line-height: 1.55;
+}
+
+.shared-money {
+  margin-top: 8px;
+  font-size: 0.92rem;
+}
+
+.shared-closed {
+  margin-top: 8px;
+  font-size: 0.88rem;
+  color: var(--color-text-secondary);
+}
+
+.shared-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.shared-actions .btn {
+  width: auto;
+  padding: 12px 24px;
+}
+
+/* ---------- Editing your profile ---------- */
+.profile-edit-row {
+  margin: 12px 0 4px;
+}
+
+.profile-edit-row .btn {
+  width: auto;
+  padding: 10px 20px;
+}
+
+.profile-edit-row:has(.btn[hidden]) {
+  display: none;
+}
+
+.profile-edit {
+  margin: 14px 0 6px;
+  padding: 18px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.profile-edit[hidden],
+.profile-edit .form-section[hidden] {
+  display: none;
+}
+
+.radio-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.radio-row input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--color-primary);
+}
+
+/* ---------- Live updates on the review page ---------- */
+.review-live {
+  position: sticky;
+  top: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: #e0f2fe;
+  color: #075985;
+  font-size: 0.88rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.review-live[hidden] {
+  display: none;
+}
+
+.review-live .btn {
+  width: auto;
+  padding: 8px 16px;
+}
+
+/* ---------- Resubmitting a rejected request ---------- */
+.request-fix {
+  width: auto;
+  margin-top: 12px;
+  padding: 10px 20px;
+}
+
+.request-fix[hidden] {
+  display: none;
+}
+
+.resubmit-form {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border);
+}
+
+.resubmit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.resubmit-actions .btn {
+  width: auto;
+  padding: 12px 24px;
+}
+
+.review-resubmitted {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #fef3c7;
+  color: #78350f;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.review-resubmitted p + p {
+  margin-top: 4px;
+}
 
 .empty-state .btn {
   width: auto;

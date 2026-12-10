@@ -6,6 +6,8 @@
    ===================================================== */
 
 const Backend = (() => {
+  /* Opened from a password reset email? Read before supabase-js takes the token out of the URL. */
+  const recoveryLink = /type=recovery/.test(window.location.hash);
   const config     = window.SWIPEHELP_CONFIG || {};
   const configured = Boolean(config.supabaseUrl && config.supabaseAnonKey);
   const client     = configured && window.supabase?.createClient
@@ -18,7 +20,9 @@ const Backend = (() => {
 
   const NEED_COLUMNS = 'id, owner_id, requester_name, title, category, story, story_more, location, goal, '
     + 'amount_raised, donor_count, deadline, payout_to, proof_path, proof_name, proof_type, '
-    + 'verification_status, verified_by, verification_note, identity_checked, document_checked, payee_checked, created_at';
+    + 'verification_status, verified_by, verification_note, identity_checked, document_checked, payee_checked, created_at, paid_out_at';
+  const DETAIL_COLUMNS = 'id_type, id_number, id_photo_path, payee_type, payee_name, payee_phone, payee_reference';
+  const PAYOUT_COLUMNS = 'need_id, reviewer_id, amount, paid_to, reference, receipt_path, receipt_name, paid_at';
 
   /* ---------- errors ---------- */
 
@@ -98,6 +102,7 @@ const Backend = (() => {
       verifiedHow:   row.verification_note || undefined,
       checks:        { identity: !!row.identity_checked, document: !!row.document_checked, payee: !!row.payee_checked },
       payoutTo:      row.payout_to,
+      paidOutAt:     row.paid_out_at ? Date.parse(row.paid_out_at) : null,
       deadline:      formatDeadline(row.deadline),
       recentDonors:  donations.map(d => ({ name: d.donor_name, amount: Number(d.amount), at: Date.parse(d.created_at) })),
     };
@@ -126,6 +131,18 @@ const Backend = (() => {
     };
   }
 
+  /* Proof that a request's money reached whoever should be paid */
+  function payoutFromRow(row) {
+    if (!row) return null;
+    return {
+      needId: row.need_id, reviewerId: row.reviewer_id, amount: Number(row.amount), paidTo: row.paid_to,
+      reference: row.reference, receiptPath: row.receipt_path, receiptName: row.receipt_name, paidAt: Date.parse(row.paid_at),
+    };
+  }
+
+  /* An embedded row comes back as an object or a one-item list */
+  const one = v => (Array.isArray(v) ? v[0] : v) || null;
+
   /* ---------- demo mode ---------- */
 
   const demo = {
@@ -144,12 +161,30 @@ const Backend = (() => {
     async setSkipped() {},
     async clearSkipped() {},
     async contribute() { return null; },
+    async needTotals() { return null; },
+    async requestPasswordReset() {
+      throw new Error('Password reset needs a Supabase project. The app is running in demo mode.');
+    },
+    async updatePassword() {},
+    onPasswordRecovery() {},
+    async updateProfile({ name, role }, user) {
+      return { ...user, name, role, initials: initialsOf(name) };
+    },
+    async loadPublicNeed() { return null; },
+    watchNeeds() { return () => {}; },
     async requestCopy() {},
     async proofDownloadUrl() { return null; },
     /* Trust Team: demo mode reviews the sample requests in memory */
     async loadReviewQueue() { return null; },
     async setNeedChecks() { return null; },
     async setNeedStatus() {},
+    async recordPayout(need, { paidTo, reference, file }, user) {
+      return { needId: need.id, reviewerId: user?.id, amount: need.amount, paidTo, reference,
+        receiptName: file.name, receiptUrl: URL.createObjectURL(file), paidAt: Date.now() };
+    },
+    async receiptDownloadUrl() { return null; },
+    /* The page applies the changes to the request itself */
+    async resubmitNeed() { return null; },
     async postNeed({ title, category, goal, story, deadline, file, details }, user) {
       const parts = (user?.name || 'You').trim().split(/\s+/);
       return {
@@ -182,6 +217,21 @@ const Backend = (() => {
   };
 
   /* ---------- Supabase ---------- */
+
+  /* Uploads a file to a private bucket and adds its path to `uploaded`, so a failed step can remove it */
+  async function uploadFile(bucket, folder, file, kind, failMessage, uploaded) {
+    const safeName = file.name.replace(/[^\w.\-]+/g, '_').slice(-80);
+    const path = `${folder}/${kind}-${crypto.randomUUID()}-${safeName}`;
+    const { error } = await client.storage.from(bucket).upload(path, file, { contentType: file.type, upsert: false });
+    if (error) {
+      console.error('SwipeHelp upload error:', error);
+      throw new Error(/size|large/i.test(error.message || '') ? 'That file is too large. The limit is 10 MB.' : failMessage);
+    }
+    uploaded.push(path);
+    return path;
+  }
+  const ID_PHOTO_FAILED = 'Could not upload the photo of your ID. Use a photo or PDF and try again.';
+  const DOCUMENT_FAILED = 'Could not upload your document. Use a photo or PDF and try again.';
 
   async function userFromSession(session) {
     if (!session) return null;
@@ -249,20 +299,29 @@ const Backend = (() => {
     /* The signed-in user's own lists and history */
     async loadMyState() {
       const { data: { session } } = await client.auth.getSession();
-      const [saved, skipped, gifts, copies, mine] = await Promise.all([
+      const [saved, skipped, gifts, copies, mine, payouts, resubmits] = await Promise.all([
         client.from('saved_needs').select('need_id').order('created_at', { ascending: true }),
         client.from('skipped_needs').select('need_id'),
         client.from('contributions').select('need_id, amount, created_at, need:needs(title, requester_name)').order('created_at', { ascending: false }),
         client.from('copy_requests').select('need_id'),
         /* Your own requests, rejected ones included, so you can follow them */
-        client.from('needs').select(NEED_COLUMNS).eq('owner_id', session?.user.id ?? '').order('created_at', { ascending: false }),
+        client.from('needs').select(`${NEED_COLUMNS}, details:need_details(${DETAIL_COLUMNS})`)
+          .eq('owner_id', session?.user.id ?? '').order('created_at', { ascending: false }),
+        /* Payouts on your own requests and the ones you gave to */
+        client.from('payouts').select(PAYOUT_COLUMNS),
+        client.from('need_resubmissions').select('need_id'),
       ]);
-      for (const result of [saved, skipped, gifts, copies, mine]) failWith(result.error, 'Could not load your activity. Please try again.');
+      for (const result of [saved, skipped, gifts, copies, mine, payouts, resubmits]) failWith(result.error, 'Could not load your activity. Please try again.');
       return {
         saved:         saved.data.map(r => r.need_id),
         skipped:       skipped.data.map(r => r.need_id),
         copyRequested: copies.data.map(r => r.need_id),
-        myRequests:    mine.data.map(row => toNeed(row)),
+        myRequests:    mine.data.map(row => ({
+          ...toNeed(row),
+          details:   detailsFromRow(one(row.details)),
+          resubmits: resubmits.data.filter(r => r.need_id === row.id).length,
+        })),
+        payouts:       payouts.data.map(payoutFromRow),
         activity:      gifts.data.map(c => ({
           type:   'donation',
           needId: c.need_id,
@@ -302,26 +361,72 @@ const Backend = (() => {
       return { amount: Number(data.amount_raised), donors: data.donor_count };
     },
 
+    /* Emails a link to choose a new password. It brings them back to this page, signed in. */
+    async requestPasswordReset(email) {
+      const page = window.location;
+      const redirectTo = /^https?:$/.test(page.protocol) ? page.origin + page.pathname : undefined;
+      const { error } = await client.auth.resetPasswordForEmail(email, redirectTo ? { redirectTo } : {});
+      failAuth(error);
+    },
+
+    async updatePassword(password) {
+      const { error } = await client.auth.updateUser({ password });
+      failAuth(error);
+    },
+
+    /* Calls back when a reset link signs someone in (if it happens after the page has loaded) */
+    onPasswordRecovery(callback) {
+      client.auth.onAuthStateChange(event => {
+        if (event === 'PASSWORD_RECOVERY') setTimeout(callback, 0);
+      });
+    },
+
+    async updateProfile({ name, role }) {
+      const { data: { session } } = await client.auth.getSession();
+      if (!session) throw new Error('Log in again to change your profile.');
+      const { data, error } = await client.from('profiles').update({ full_name: name, role })
+        .eq('id', session.user.id).select('full_name, role, is_trust_team').single();
+      failWith(error, 'Could not save your profile. Please try again.');
+      return toUser(session.user, data);
+    },
+
+    /* One request, for a shared link: anyone can read requests that weren't rejected */
+    async loadPublicNeed(needId) {
+      const { data, error } = await client.from('needs').select(NEED_COLUMNS)
+        .eq('id', needId).neq('verification_status', 'rejected').maybeSingle();
+      if (error || !data) return null;
+      return toNeed(data);
+    },
+
+    /* Calls back with { type: 'INSERT' | 'UPDATE' | 'DELETE', id, need } whenever a request the
+       user may read changes, in any window or on any device. Returns a function that stops it. */
+    watchNeeds(onChange) {
+      const channel = client
+        .channel('needs-live')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'needs' }, payload => {
+          const row = payload.new && Object.keys(payload.new).length ? payload.new : null;
+          onChange({ type: payload.eventType, id: row?.id ?? payload.old?.id, need: row ? toNeed(row) : null });
+        })
+        .subscribe();
+      return () => { client.removeChannel(channel); };
+    },
+
+    /* A request's totals as they are now: others may have given since the page loaded */
+    async needTotals(needId) {
+      const { data, error } = await client
+        .from('needs').select('amount_raised, donor_count, paid_out_at').eq('id', needId).maybeSingle();
+      if (error || !data) return null;
+      return { amount: Number(data.amount_raised), donors: data.donor_count, paidOutAt: data.paid_out_at ? Date.parse(data.paid_out_at) : null };
+    },
+
     /* Uploads go to the private proofs bucket in the user's own folder. The request and its ID and
        payee details are saved together by post_need(); if that fails, the uploads are removed. */
     async postNeed({ title, category, goal, story, deadline, file, details }, user) {
       const uploaded = [];
-      const upload = async (f, kind, failMessage) => {
-        const safeName = f.name.replace(/[^\w.\-]+/g, '_').slice(-80);
-        const path = `${user.id}/${kind}-${crypto.randomUUID()}-${safeName}`;
-        const { error } = await client.storage.from('proofs').upload(path, f, { contentType: f.type, upsert: false });
-        if (error) {
-          console.error('SwipeHelp upload error:', error);
-          throw new Error(/size|large/i.test(error.message || '') ? 'That file is too large. The limit is 10 MB.' : failMessage);
-        }
-        uploaded.push(path);
-        return path;
-      };
-
       let needId;
       try {
-        const idPhotoPath = await upload(details.idPhoto, 'id', 'Could not upload the photo of your ID. Use a photo or PDF and try again.');
-        const proofPath = file ? await upload(file, 'doc', 'Could not upload your document. Use a photo or PDF and try again.') : null;
+        const idPhotoPath = await uploadFile('proofs', user.id, details.idPhoto, 'id', ID_PHOTO_FAILED, uploaded);
+        const proofPath = file ? await uploadFile('proofs', user.id, file, 'doc', DOCUMENT_FAILED, uploaded) : null;
         const { data, error } = await client.rpc('post_need', {
           p_title: title, p_category: category, p_story: story, p_goal: goal,
           p_id_type: details.idType, p_id_number: details.idNumber, p_id_photo_path: idPhotoPath,
@@ -342,6 +447,31 @@ const Backend = (() => {
       return toNeed(data);
     },
 
+    /* Sends a rejected request back to the Trust Team with its fixes. A new ID photo or document
+       is optional: without one, the one on record is kept. Returns the request as it is now. */
+    async resubmitNeed(need, { story, goal, file, details, reply }, user) {
+      const uploaded = [];
+      try {
+        const idPhotoPath = details.idPhoto ? await uploadFile('proofs', user.id, details.idPhoto, 'id', ID_PHOTO_FAILED, uploaded) : null;
+        const proofPath = file ? await uploadFile('proofs', user.id, file, 'doc', DOCUMENT_FAILED, uploaded) : null;
+        const { error } = await client.rpc('resubmit_need', {
+          p_need_id: need.id, p_story: story, p_goal: goal,
+          p_id_type: details.idType, p_id_number: details.idNumber,
+          p_payee_type: details.payeeType, p_payee_name: details.payeeName, p_payee_phone: details.payeePhone,
+          p_payee_reference: details.payeeReference || null, p_id_photo_path: idPhotoPath,
+          p_proof_path: proofPath, p_proof_name: file ? file.name.slice(0, 200) : null, p_proof_type: file ? describeFile(file) : null,
+          p_reply: reply || null,
+        });
+        failWith(error, 'Could not resubmit your request. Please try again.');
+      } catch (err) {
+        if (uploaded.length) await client.storage.from('proofs').remove(uploaded);
+        throw err;
+      }
+      const { data, error } = await client.from('needs').select(`${NEED_COLUMNS}, details:need_details(${DETAIL_COLUMNS})`).eq('id', need.id).single();
+      failWith(error, 'Your request was resubmitted, but could not be shown yet. Refresh to see it.');
+      return { ...toNeed(data), details: detailsFromRow(one(data.details)), resubmits: (need.resubmits || 0) + 1 };
+    },
+
     async requestCopy(needId) {
       const { error } = await client.from('copy_requests').insert({ need_id: needId });
       if (!isDuplicate(error)) failWith(error, 'Could not send your request. Please try again.');
@@ -355,13 +485,18 @@ const Backend = (() => {
       const { data, error } = await client
         .from('needs')
         .select(`${NEED_COLUMNS}, owner:profiles!needs_owner_id_fkey(full_name), review:need_reviews(reviewer_id, decided_at), `
-          + 'details:need_details(id_type, id_number, id_photo_path, payee_type, payee_name, payee_phone, payee_reference)')
+          + `details:need_details(${DETAIL_COLUMNS}), payout:payouts(${PAYOUT_COLUMNS}), `
+          + 'resubmissions:need_resubmissions(rejection_reason, reply, created_at)')
         .order('created_at', { ascending: true });
       failWith(error, 'Could not load requests for review. Please try again.');
       return data.map(row => {
-        const review = Array.isArray(row.review) ? row.review[0] : row.review;
-        const details = Array.isArray(row.details) ? row.details[0] : row.details;
-        return { ...toNeed(row), ownerName: row.owner?.full_name || null, reviewerId: review?.reviewer_id || null, details: detailsFromRow(details) };
+        const resubmissions = (row.resubmissions || [])
+          .map(r => ({ reason: r.rejection_reason, reply: r.reply, at: Date.parse(r.created_at) }))
+          .sort((a, b) => b.at - a.at);
+        return {
+          ...toNeed(row), ownerName: row.owner?.full_name || null, reviewerId: one(row.review)?.reviewer_id || null,
+          details: detailsFromRow(one(row.details)), payout: payoutFromRow(one(row.payout)), resubmissions,
+        };
       });
     },
 
@@ -378,6 +513,30 @@ const Backend = (() => {
       failWith(error, 'Could not update the request. Please try again.');
     },
 
+    /* Uploads the receipt to receipts/<request id>/ and records the payout. If recording fails,
+       the receipt is removed. */
+    async recordPayout(need, { paidTo, reference, file }) {
+      const uploaded = [];
+      try {
+        const path = await uploadFile('receipts', need.id, file, 'receipt', 'Could not upload the receipt. Use a photo or PDF and try again.', uploaded);
+        const { data, error } = await client.rpc('record_payout', {
+          p_need_id: need.id, p_paid_to: paidTo, p_reference: reference, p_receipt_path: path, p_receipt_name: file.name.slice(0, 200),
+        });
+        failWith(error, 'Could not record the payout. Please try again.');
+        return payoutFromRow(data);
+      } catch (err) {
+        if (uploaded.length) await client.storage.from('receipts').remove(uploaded);
+        throw err;
+      }
+    },
+
+    /* For the poster, the request's donors and the Trust Team */
+    async receiptDownloadUrl(path, fileName) {
+      const { data, error } = await client.storage.from('receipts').createSignedUrl(path, 60, { download: fileName || true });
+      failWith(error, 'Could not open the receipt. Please try again.');
+      return data.signedUrl;
+    },
+
     /* A short-lived download link (the uploader's own document, or any document for the Trust Team) */
     async proofDownloadUrl(path, fileName) {
       const { data, error } = await client.storage.from('proofs').createSignedUrl(path, 60, { download: fileName || true });
@@ -386,5 +545,5 @@ const Backend = (() => {
     },
   };
 
-  return { mode, ...(mode === 'supabase' ? remote : demo) };
+  return { mode, isPasswordRecovery: mode === 'supabase' && recoveryLink, ...(mode === 'supabase' ? remote : demo) };
 })();

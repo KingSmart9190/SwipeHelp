@@ -42,6 +42,9 @@ await db.exec(`
     select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
   grant usage on schema storage to anon, authenticated;
   grant select, insert, update, delete on storage.objects to anon, authenticated;
+
+  -- Supabase's Realtime publication
+  create publication supabase_realtime;
 `);
 
 for (const file of fs.readdirSync(migrationsDir).filter(f => f.endsWith('.sql')).sort()) {
@@ -323,6 +326,100 @@ check('a deadline can be given', (await admin(`select (deadline - current_date) 
 check('or left out', (await admin(`select deadline from needs where id = $1`, [giftNeed]))[0].deadline, null);
 check('but not in the past', await attempt(ama, `select post_need('x', 'Rent', 'y', 10, 'ghana_card', 'GHA-1234', $1, 'landlord', 'Mr Owusu', '0241234567',
   null, null, null, null, current_date - 1)`, [`${ama}/id.jpg`]), 'Choose a deadline between today and two years from now, or leave it empty.');
+
+/* ---------- payouts ---------- */
+const payout = (who, id, receipt, ref = 'MP241209.1234.A56789') =>
+  attempt(who, `select record_payout($1, 'Electricity Company of Ghana', $2, $3, 'receipt.pdf')`, [id, ref, receipt]);
+const receipt = `${electricity}/r1-receipt.pdf`;
+check('only the Trust Team records payouts', await payout(kofi, electricity, receipt), 'Only the Trust Team can record payouts.');
+check('not before the request is funded or past its deadline', await payout(trust, school, `${school}/r.pdf`),
+  'Pay out once the request is fully funded or its deadline has passed.');
+check('a receipt must be uploaded first', await payout(trust, electricity, receipt), 'Attach the payment receipt.');
+check('donors cannot upload receipts', denied(await attempt(kofi, `insert into storage.objects (bucket_id, name) values ('receipts', $1)`, [receipt])), true);
+check('the Trust Team can', await attempt(trust, `insert into storage.objects (bucket_id, name) values ('receipts', $1)`, [receipt]), 'ok');
+check('a reference is required', await payout(trust, electricity, receipt, ' '), 'Enter the transaction reference from the payment.');
+check('a funded request is paid out', await payout(trust, electricity, receipt), 'ok');
+check('for everything it raised, by the reviewer who paid it',
+  await admin(`select amount::float as amount, reviewer_id, paid_to from payouts where need_id = $1`, [electricity]),
+  [{ amount: 480, reviewer_id: trust, paid_to: 'Electricity Company of Ghana' }]);
+check('everyone can see that it was paid out',
+  (await as('anon', `select paid_out_at is not null as paid from needs where id = $1`, [electricity]))[0].paid, true);
+check('only once', await payout(trust, electricity, receipt), 'This request has already been paid out.');
+check('a paid-out request takes no more gifts', await attempt(ama, `select contribute($1, 1, 'momo')`, [electricity]),
+  'This request has been paid out, so it can no longer take contributions.');
+check('and its review is final', await attempt(trust, `select set_need_checks($1, p_payee => false)`, [electricity]),
+  'This request has been paid out, so its review is final.');
+check('its donors see the payout, other users and visitors do not', [
+  (await as(kofi, `select count(*)::int as n from payouts where need_id = $1`, [electricity]))[0].n,
+  (await as(ama, `select count(*)::int as n from payouts`))[0].n,
+  denied(await attempt('anon', `select * from payouts`)),
+], [1, 0, true]);
+check('its donors can open the receipt, others cannot', [
+  (await as(kofi, `select count(*)::int as n from storage.objects where bucket_id = 'receipts'`))[0].n,
+  (await as(ama, `select count(*)::int as n from storage.objects where bucket_id = 'receipts'`))[0].n,
+], [1, 0]);
+await as(trust, `delete from storage.objects where name = $1`, [receipt]);
+check('a receipt on record cannot be deleted', (await admin(`select count(*)::int as n from storage.objects where name = $1`, [receipt]))[0].n, 1);
+check('nobody writes payouts directly', denied(await attempt(trust, `update payouts set amount = 1 where need_id = $1`, [electricity])), true);
+check('the payout is logged', (await admin(`select action from review_log where need_id = $1 order by id desc limit 1`, [electricity]))[0].action,
+  'paid out GH₵ 480.00 to Electricity Company of Ghana');
+
+/* ---------- resubmitting a rejected request ---------- */
+const resubmit = (who, id, { story = 'Fixed story', goal = 150, photo = null, proof = null, reply = 'New ticket attached.' } = {}) =>
+  attempt(who, `select resubmit_need($1, $2, $3, 'ghana_card', 'GHA-123456789-0', 'vendor', 'STC Bus Terminal', '024 555 0000', null, $4, $5, 'ticket2.pdf', 'PDF · 20 KB', $6)`,
+    [id, story, goal, photo, proof, reply]);
+check('only the poster resubmits', await resubmit(kofi, posted.id), "That request isn't yours.");
+check('only a rejected request', await resubmit(ama, withDeadline), "Only a request that wasn't approved can be resubmitted.");
+check('a new document must be your own upload', await resubmit(ama, posted.id, { proof: `${kofi}/x.pdf` }), 'The supporting document must be one you uploaded.');
+check('the details are checked again', await resubmit(ama, posted.id, { story: ' ' }), 'Tell supporters your story.');
+check('a rejected request is resubmitted', await resubmit(ama, posted.id, { proof: `${ama}/doc-ticket2.pdf` }), 'ok');
+check('it goes back to the queue with its fixes and every check to make again',
+  await admin(`select verification_status as s, verification_note as note, story, goal::float as goal, proof_name,
+                      identity_checked or document_checked or payee_checked as any_check from needs where id = $1`, [posted.id]),
+  [{ s: 'pending', note: null, story: 'Fixed story', goal: 150, proof_name: 'ticket2.pdf', any_check: false }]);
+check('the old decision no longer holds', (await admin(`select count(*)::int as n from need_reviews where need_id = $1`, [posted.id]))[0].n, 0);
+check('donors can see it again', (await as('anon', `select count(*)::int as n from needs where id = $1`, [posted.id]))[0].n, 1);
+check('its new payee details are saved, keeping the ID photo',
+  await admin(`select payee_name, payee_phone, id_photo_path from need_details where need_id = $1`, [posted.id]),
+  [{ payee_name: 'STC Bus Terminal', payee_phone: '0245550000', id_photo_path: `${ama}/id-card.jpg` }]);
+check('the reason and reply are kept for the Trust Team',
+  await as(trust, `select rejection_reason, rejected_by, reply from need_resubmissions where need_id = $1`, [posted.id]),
+  [{ rejection_reason: 'Document unreadable', rejected_by: trust, reply: 'New ticket attached.' }]);
+check('the poster can read them, other users cannot', [
+  (await as(ama, `select count(*)::int as n from need_resubmissions`))[0].n,
+  (await as(kofi, `select count(*)::int as n from need_resubmissions`))[0].n,
+], [1, 0]);
+for (let i = 0; i < 2; i++) {
+  await as(trust, `select set_need_verification($1, 'rejected', 'Still unclear')`, [posted.id]);
+  await resubmit(ama, posted.id);
+}
+await as(trust, `select set_need_verification($1, 'rejected', 'Still unclear')`, [posted.id]);
+check('at most three resubmissions', await resubmit(ama, posted.id),
+  'This request has been resubmitted three times. Post a new request instead.');
+
+/* ---------- requests lock once review starts ---------- */
+const lockTest = await postAs(ama, { title: 'Lock test', story: 'Original story.', goal: 40, proofName: 'quote.pdf' });
+const editStory = id => attempt(ama, `update needs set story = 'Changed story' where id = $1`, [id]);
+check('a poster can edit a request before review starts', await editStory(lockTest), 'ok');
+check('but not to a deadline in the past', await attempt(ama, `update needs set deadline = current_date - 1 where id = $1`, [lockTest]),
+  'Choose a deadline between today and two years from now, or leave it empty.');
+await as(trust, `select set_need_checks($1, p_identity => true)`, [lockTest]);
+check('once a check is ticked it is locked', await editStory(lockTest), "The Trust Team has started checking this request, so it can't be changed now.");
+await as(trust, `select set_need_checks($1, p_document => true, p_payee => true)`, [lockTest]);
+await as(trust, `select set_need_verification($1, 'verified', 'All confirmed.')`, [lockTest]);
+check('a verified request cannot be changed',
+  [await editStory(lockTest), await attempt(ama, `update needs set title = 'Something else' where id = $1`, [lockTest])],
+  Array(2).fill("A verified request can't be changed, so donors know they are giving to what was checked."));
+check('the story is still the one that was checked', (await admin(`select story from needs where id = $1`, [lockTest]))[0].story, 'Changed story');
+const lockRejected = await postAs(ama, { title: 'Lock test 2' });
+await as(trust, `select set_need_verification($1, 'rejected', 'Wrong amount')`, [lockRejected]);
+check('a rejected request is changed by resubmitting', await editStory(lockRejected), "Use Fix and resubmit to change a request that wasn't approved.");
+check('resubmitting still works', await resubmit(ama, lockRejected), 'ok');
+check("the Trust Team's own changes are not blocked", await attempt(trust, `select set_need_checks($1, p_payee => false)`, [lockTest]), 'ok');
+
+/* ---------- live updates ---------- */
+check('requests are published for live updates',
+  (await admin(`select tablename from pg_publication_tables where pubname = 'supabase_realtime'`)).map(r => r.tablename), ['needs']);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();
