@@ -4,12 +4,12 @@
 -- contribution, so the Trust Team can follow up and the donor sees it in their own history, but
 -- recent_donations(), the public list on each card, shows "Anonymous" instead.
 
-alter table public.contributions add column anonymous boolean not null default false;
+alter table public.contributions add column if not exists anonymous boolean not null default false;
 
 -- contribute() gains p_anonymous (default false), so calls without it work as before
-drop function public.contribute(bigint, numeric, text);
+drop function if exists public.contribute(bigint, numeric, text);
 
-create function public.contribute(p_need_id bigint, p_amount numeric, p_method text, p_anonymous boolean default false)
+create or replace function public.contribute(p_need_id bigint, p_amount numeric, p_method text, p_anonymous boolean default false)
 returns public.contributions
 language plpgsql
 security definer
