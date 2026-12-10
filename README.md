@@ -143,7 +143,7 @@ SwipeHelp.
 
 ## Running the app
 
-Copy [frontend/js/config.example.js](frontend/js/config.example.js) to `frontend/js/config.js` and open `frontend/index.html` in a browser. With the values left empty, the app runs in **demo mode**: sample requests, simulated sign-in, and nothing is saved. `config.js` is not committed.
+Open `frontend/index.html` in a browser. The committed `frontend/js/config.js` points at the live Supabase project. To run in **demo mode** instead (sample requests, simulated sign-in, nothing saved), replace it with a copy of [frontend/js/config.example.js](frontend/js/config.example.js), whose values are empty.
 
 ## Connecting Supabase
 
@@ -158,11 +158,9 @@ The backend is a Supabase project: Postgres for data, Supabase Auth for accounts
 
 ## Deploying
 
-[.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml) publishes `frontend` to GitHub Pages on every push to `main`, after the tests pass. One-time setup in the GitHub repository:
+The app is plain files with no build step, so any static host can serve the `frontend` folder as it is. On Netlify: **Add new project → Import an existing project → GitHub**, pick this repository, set the branch to `main`, leave the build command empty and set the publish directory to `frontend`. Netlify republishes whenever `main` changes.
 
-1. **Settings → Pages → Build and deployment → Source:** GitHub Actions.
-2. **Settings → Secrets and variables → Actions → Variables:** add `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY`. The workflow writes `config.js` from them.
-3. Add the site address (`https://<user>.github.io/<repo>/`) to Supabase's Site URL and Redirect URLs.
+The live site is https://swipehelp.netlify.app. Add the site address to Supabase's Site URL and Redirect URLs (step 4 above).
 
 ### What is stored
 

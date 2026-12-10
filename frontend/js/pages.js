@@ -50,6 +50,14 @@ function trapModalFocus(e) {
   }
 }
 
+/* The landing page's menu on small screens */
+function setLandingMenu(open) {
+  const menu = document.getElementById('lh-menu');
+  if (!menu) return;
+  menu.hidden = !open;
+  document.getElementById('lh-hamburger')?.setAttribute('aria-expanded', String(open));
+}
+
 function selectRole(role) {
   document.querySelectorAll('.role-card').forEach(c => {
     const radio = c.querySelector('input[type="radio"]');
@@ -83,6 +91,11 @@ function initModals() {
 
   // ESC to close
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !document.getElementById('lh-menu')?.hidden) {
+      setLandingMenu(false);
+      document.getElementById('lh-hamburger')?.focus();
+      return;
+    }
     if (e.key === 'Escape') closeModals();
     if (e.key === 'Tab') trapModalFocus(e);
   });
@@ -136,10 +149,21 @@ function initModals() {
     openModal('modal-register');
   });
 
-  // Mobile hamburger
-  document.getElementById('lh-hamburger')?.addEventListener('click', () => {
-    openModal('modal-login');
+  // Mobile menu
+  const menuButton = document.getElementById('lh-hamburger');
+  const menu = document.getElementById('lh-menu');
+  menuButton?.addEventListener('click', () => setLandingMenu(menu.hidden));
+  menu?.querySelectorAll('a').forEach(a => a.addEventListener('click', () => setLandingMenu(false)));
+  menu?.querySelectorAll('[data-menu-open]').forEach(btn => btn.addEventListener('click', () => {
+    setLandingMenu(false);
+    menuButton.focus();
+    openModal(btn.dataset.menuOpen);
+  }));
+  /* A tap outside the header, or growing to the desktop layout, closes it */
+  document.addEventListener('click', (e) => {
+    if (menu && !menu.hidden && !e.target.closest('#landing-header')) setLandingMenu(false);
   });
+  window.matchMedia('(min-width: 900px)').addEventListener('change', (e) => { if (e.matches) setLandingMenu(false); });
 
   // App Logo returns to Discover or Landing
   document.querySelector('.desktop-nav .nav-logo')?.addEventListener('click', () => {
@@ -182,6 +206,9 @@ function setBusy(button, busy, busyLabel) {
 /* Signed in: open the app and, with a backend, load the user's data */
 async function enterApp(user, page = 'page-discover') {
   AppState.user = user;
+  /* Nothing from the landing page stays open over the app */
+  closeModals(false);
+  setLandingMenu(false);
   document.getElementById('shared-need').hidden = true;
   updateAvatar();
   const onEnter = page === 'page-post' ? initPostNeed : page === 'page-discover' ? renderDiscover : undefined;
@@ -2600,16 +2627,24 @@ document.addEventListener('DOMContentLoaded', () => {
     history.replaceState(null, '', window.location.pathname + window.location.hash);
   }
 
+  /* Until we know whether a saved sign-in exists, cover the page. Otherwise someone could open
+     Log in while their saved account loads behind it, and land in that account on closing it. */
+  const bootLoader = document.getElementById('boot-loader');
+  if (Backend.mode !== 'demo') bootLoader.hidden = false;
   Backend.init()
     .then(async user => {
       if (user) {
-        await enterApp(user);
+        /* enterApp shows the app straight away, then loads its data, so uncover it now */
+        const entering = enterApp(user);
+        bootLoader.hidden = true;
+        await entering;
         if (Backend.isPasswordRecovery) openModal('modal-new-password');
       } else if (sharedId) {
         showSharedPreview(sharedId);
       }
     })
-    .catch(err => showToast(err.message, 'error'));
+    .catch(err => showToast(err.message, 'error'))
+    .finally(() => { bootLoader.hidden = true; });
   Backend.onAccountChange(user => {
     if (!AppState.user) return;
     if (!user) leaveApp('You have been logged out.');

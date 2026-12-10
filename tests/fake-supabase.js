@@ -248,7 +248,12 @@
       return { data: null, error: { message: 'unknown rpc' } };
     },
     auth: {
-      async getSession() { calls.push({ key: 'auth getSession' }); return { data: { session: window.__session }, error: null }; },
+      async getSession() {
+        calls.push({ key: 'auth getSession' });
+        /* A slow network: window.__sessionDelay holds back the saved session */
+        if (window.__sessionDelay) await new Promise(r => setTimeout(r, window.__sessionDelay));
+        return { data: { session: window.__session }, error: null };
+      },
       async signInWithPassword({ email, password }) {
         calls.push({ key: 'auth signIn', payload: { email } });
         if (password !== 'correct-horse') return { data: {}, error: { message: 'Invalid login credentials' } };
