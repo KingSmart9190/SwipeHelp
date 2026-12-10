@@ -10,7 +10,7 @@
 --      payee details) and send it back to the Trust Team with a reply, up to three times, with
 --      resubmit_need(). Each resubmission is kept in need_resubmissions with the reason it was
 --      rejected.
-
+  
 -- ─── 1. Payouts ────────────────────────────────────────────────────────────────
 
 alter table public.needs add column paid_out_at timestamptz;
