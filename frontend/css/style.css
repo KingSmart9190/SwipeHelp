@@ -3707,6 +3707,35 @@ body.modal-open {
 .review-item.is-payout { border-left-color: var(--color-primary); }
 .review-item.is-paid { border-left-color: #166534; }
 
+/* ---------- Giving anonymously ---------- */
+.anon-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.anon-toggle input {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--color-primary);
+}
+
+.anon-toggle small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  line-height: 1.4;
+}
+
 /* ---------- Sharing a request ---------- */
 .card-share {
   display: inline-flex;

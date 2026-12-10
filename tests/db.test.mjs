@@ -421,6 +421,20 @@ check("the Trust Team's own changes are not blocked", await attempt(trust, `sele
 check('requests are published for live updates',
   (await admin(`select tablename from pg_publication_tables where pubname = 'supabase_realtime'`)).map(r => r.tablename), ['needs']);
 
+/* ---------- anonymous gifts ---------- */
+const anonNeed = await postAs(ama, { title: 'Anon test', goal: 100 });
+check('a gift can be anonymous', await attempt(kofi, `select contribute($1, 10, 'momo', true)`, [anonNeed]), 'ok');
+check('it shows as Anonymous to everyone',
+  (await as('anon', `select donor_name from recent_donations(3) where need_id = $1`, [anonNeed])).map(r => r.donor_name), ['Anonymous']);
+check('but the record keeps who gave', (await admin(`select donor_name, anonymous from contributions where need_id = $1`, [anonNeed]))[0],
+  { donor_name: 'Kofi A.', anonymous: true });
+await as(kofi, `select contribute($1, 5, 'card')`, [anonNeed]);
+check('a later named gift shows the name, and the donor is still counted once',
+  [(await as('anon', `select donor_name from recent_donations(3) where need_id = $1`, [anonNeed])).map(r => r.donor_name), (await need(anonNeed)).donors],
+  [['Kofi A.', 'Anonymous'], 1]);
+check('donors cannot mark old gifts anonymous themselves',
+  denied(await attempt(kofi, `update contributions set anonymous = false where need_id = $1`, [anonNeed])), true);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();
 process.exit(failed ? 1 : 0);

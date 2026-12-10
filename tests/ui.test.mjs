@@ -19,7 +19,9 @@ const browserPath = [
 if (!browserPath) { console.error('Chrome not found: set CHROME_PATH'); process.exit(2); }
 
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'swipehelp-test-'));
-const browser = spawn(browserPath, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--no-first-run', 'about:blank']);
+/* CI machines (GitHub Actions) can't give Chrome its sandbox */
+const browser = spawn(browserPath, ['--headless=new', `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, '--no-first-run',
+  ...(process.env.CI ? ['--no-sandbox'] : []), 'about:blank']);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 let tabs;
@@ -451,12 +453,25 @@ await test('supabase: contributing', async () => {
     await evaluate(`document.getElementById('pay-submit-btn').disabled`)],
     ['This request has expired, so it can no longer take contributions.', 0, 'page-pay', false]);
   await evaluate(`submitContribution()`); await sleep(800);
-  check('a gift calls contribute() with the details', (await calls('rpc contribute')).pop(), { p_need_id: 2, p_amount: 25, p_method: 'momo' });
+  check('a gift calls contribute() with the details', (await calls('rpc contribute')).pop(), { p_need_id: 2, p_amount: 25, p_method: 'momo', p_anonymous: false });
   check('totals come back from the database', await evaluate(`[AppState.needs[1].amount, AppState.needs[1].donors]`), [345, 4]);
   check('then the activity page shows it', [await evaluate(`AppState.currentPage`), await log()], ['page-activity', 1]);
   await evaluate(`window.__fail['rpc contribute'] = { code: '42883', message: 'function public.contribute does not exist' }`);
   await payFor(2); await setValue('momo-number', '0240000000'); await evaluate(`submitContribution()`); await sleep(300);
   check('unexpected errors get a plain message', await lastToast(), 'Your contribution could not be recorded. Please try again.');
+});
+
+await test('supabase: giving anonymously', async () => {
+  await loadRemote();
+  await payFor(1); await setValue('momo-number', '0240000000'); await setValue('custom-amount', '20');
+  check('the option is off by default and labelled', [await evaluate(`document.getElementById('pay-anonymous').checked`),
+    await evaluate(`document.querySelector('label.anon-toggle strong').textContent`)], [false, 'Hide my name']);
+  await evaluate(`document.getElementById('pay-anonymous').click(); submitContribution()`); await sleep(800);
+  check('it is sent with the gift', (await calls('rpc contribute')).pop(), { p_need_id: 2, p_amount: 20, p_method: 'momo', p_anonymous: true });
+  check('and the card shows the gift as Anonymous', await evaluate(`AppState.needs[1].recentDonors[0].name`), 'Anonymous');
+  await payFor(2); await setValue('momo-number', '0240000000'); await setValue('custom-amount', '10');
+  await evaluate(`document.getElementById('pay-anonymous').checked = false; submitContribution()`); await sleep(800);
+  check('a named gift sends false', (await calls('rpc contribute')).pop().p_anonymous, false);
 });
 
 await test('supabase: someone else gives while the pay page is open', async () => {

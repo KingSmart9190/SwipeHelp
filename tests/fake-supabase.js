@@ -174,7 +174,8 @@
         if (args.p_amount > left) return { data: null, error: { code: 'P0001', message: `This request only needs GH₵ ${left} more.` } };
         need.amount_raised = String(Number(need.amount_raised) + args.p_amount);
         need.donor_count += 1;
-        db.contributions.push({ need_id: need.id, donor_id: window.__session.user.id, donor_name: 'Kofi A.', amount: String(args.p_amount), created_at: new Date().toISOString() });
+        db.contributions.push({ need_id: need.id, donor_id: window.__session.user.id, donor_name: args.p_anonymous ? 'Anonymous' : 'Kofi A.',
+          amount: String(args.p_amount), created_at: new Date().toISOString() });
         return { data: {}, error: null };
       }
       /* A new request and its private ID and payee details, saved together */

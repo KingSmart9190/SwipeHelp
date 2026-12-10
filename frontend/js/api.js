@@ -352,8 +352,8 @@ const Backend = (() => {
     },
 
     /* Records the gift and returns the request's new totals */
-    async contribute(needId, amount, method) {
-      const { error } = await client.rpc('contribute', { p_need_id: needId, p_amount: amount, p_method: method });
+    async contribute(needId, amount, method, anonymous = false) {
+      const { error } = await client.rpc('contribute', { p_need_id: needId, p_amount: amount, p_method: method, p_anonymous: anonymous });
       failWith(error, 'Your contribution could not be recorded. Please try again.');
       const { data, error: readError } = await client
         .from('needs').select('amount_raised, donor_count').eq('id', needId).single();

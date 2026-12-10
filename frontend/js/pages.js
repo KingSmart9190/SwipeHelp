@@ -1515,9 +1515,10 @@ async function submitContribution() {
   btn.textContent = 'Processing…';
 
   const amount = selectedAmount;
+  const anonymous = document.getElementById('pay-anonymous').checked;
   let totals;
   try {
-    totals = await Backend.contribute(need.id, amount, selectedMethod);
+    totals = await Backend.contribute(need.id, amount, selectedMethod, anonymous);
   } catch (err) {
     paymentInProgress = false;
     btn.disabled = false;
@@ -1538,7 +1539,7 @@ async function submitContribution() {
   /* Demo mode counts people, not payments, like the database: a repeat donor isn't added again */
   need.donors = totals ? totals.donors : need.donors + (AppState.contributed.has(need.id) ? 0 : 1);
   need.recentDonors = [
-    { name: AppState.user?.name || 'You', amount, at: Date.now() },
+    { name: anonymous ? 'Anonymous' : (AppState.user?.name || 'You'), amount, at: Date.now() },
     ...(need.recentDonors || []),
   ];
   AppState.contributed.add(need.id);
