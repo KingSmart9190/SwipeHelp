@@ -1,0 +1,75 @@
+# Publishes the app to GitHub Pages whenever main changes, once the tests pass.
+#
+# One-time setup in the GitHub repository:
+#   Settings → Pages → Build and deployment → Source: GitHub Actions
+#   Settings → Secrets and variables → Actions → Variables:
+#     SUPABASE_URL              the Project URL from Supabase (Project Settings → API)
+#     SUPABASE_PUBLISHABLE_KEY  the publishable (anon) key. Never the secret or service_role key.
+# frontend/js/config.js is not in git, so it is written here from those two variables.
+
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push replaces a waiting one
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Demo-mode settings for the tests
+        run: cp frontend/js/config.example.js frontend/js/config.js
+      - name: Database rules
+        run: npm run test:db
+      - name: App in headless Chrome
+        run: npm run test:ui
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write the Supabase settings
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_PUBLISHABLE_KEY" ]; then
+            echo "::error::Set the SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY repository variables (Settings → Secrets and variables → Actions → Variables)."
+            exit 1
+          fi
+          case "$SUPABASE_PUBLISHABLE_KEY" in
+            sb_secret_*) echo "::error::That is a secret key. Use the publishable (anon) key."; exit 1 ;;
+          esac
+          node -e '
+            const cfg = { supabaseUrl: process.env.SUPABASE_URL, supabaseAnonKey: process.env.SUPABASE_PUBLISHABLE_KEY };
+            require("fs").writeFileSync("frontend/js/config.js", `window.SWIPEHELP_CONFIG = ${JSON.stringify(cfg, null, 2)};\n`);
+          '
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend
+      - id: deployment
+        uses: actions/deploy-pages@v4
