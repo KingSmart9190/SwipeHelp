@@ -162,6 +162,8 @@ The app is plain files with no build step, so any static host can serve the `fro
 
 The live site is https://swipehelp.netlify.app. Add the site address to Supabase's Site URL and Redirect URLs (step 4 above).
 
+The site can be installed as an app ([manifest.webmanifest](frontend/manifest.webmanifest)) and opens without a connection ([sw.js](frontend/sw.js) keeps a copy of the app's files, never data). If you move it to another address, change `og:url` and `og:image` in `index.html`: link previews need the full address. If you rename or add a script or stylesheet, update the list at the top of `sw.js` and raise its cache name (`swipehelp-v1` to `v2`).
+
 ### What is stored
 
 | Table | Holds | Who can see it |
@@ -172,17 +174,22 @@ The live site is https://swipehelp.netlify.app. Add the site address to Supabase
 | `contributions` | Each gift | The donor. Others see only "Ama M. · GH₵ 50", or "Anonymous" |
 | `need_reviews`, `review_log` | Who decided each request, and every check and decision | The Trust Team |
 | `payouts` | Who was paid, the reference and the receipt | The poster, the request's donors and the Trust Team |
+| `need_updates` | The poster's thank-you notes after a payout | The poster, the request's donors and the Trust Team |
+| `need_reports` | Reports that a request is a scam, a duplicate or offensive | The person who reported it; the Trust Team |
 | `need_resubmissions` | Why a request was rejected and the poster's reply | The poster; the Trust Team |
 | `saved_needs`, `skipped_needs` | Each user's lists | The user |
 | `copy_requests` | Requests for a redacted document | The user; the Trust Team |
 | Storage `proofs` | Supporting documents and ID photos | The uploader; the Trust Team |
 | Storage `receipts` | Payout receipts | The poster, the request's donors and the Trust Team |
+| Storage `updates` | Photos with thank-you notes | The poster, the request's donors and the Trust Team |
 
-Totals are recounted from the contributions by a trigger. Gifts go through the `contribute()` function, which refuses expired, rejected, paid-out or fully funded requests and amounts above what is still needed. **Payments are simulated**: a contribution is recorded, but no money moves. A payment provider such as Paystack would confirm the charge before `contribute()` runs.
+Totals are recounted from the contributions by a trigger. Gifts go through the `contribute()` function, which refuses expired, rejected, paid-out, paused or fully funded requests and amounts above what is still needed. **Payments are simulated**: a contribution is recorded, but no money moves. A payment provider such as Paystack would confirm the charge before `contribute()` runs.
 
 ### Trust Team
 
 Mark a reviewer by setting `is_trust_team` to true on their row in `profiles`. They then sign in to the review queue instead of the donor app: they tick the ID, document and payee checks, verify or reject requests, and record payouts with a receipt once a request is funded. Each decision and payout belongs to the reviewer who made it, and every step is kept in `review_log`.
+
+Anyone signed in can report a request once. When three people have open reports on it, it is paused: it takes no gifts and leaves the **To pay out** list until it is dealt with. Reports appear under **Reported** in the review queue, with who sent them. Dismissing them reopens the request; removing it rejects it with a note its poster sees.
 
 ## Tests
 
