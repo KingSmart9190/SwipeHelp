@@ -5473,3 +5473,237 @@ body.state-app .search-box input:focus-visible {
 .notif-list li + li {
   margin-top: 2px;
 }
+
+/* ── Account settings ──────────────────────────────────── */
+.account-rows {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+}
+
+.account-row + .account-row {
+  border-top: 1px solid var(--color-border);
+}
+
+.account-row[hidden] { display: none; }
+
+.account-row strong {
+  display: block;
+  font-size: 0.95rem;
+  margin-bottom: 2px;
+}
+
+.profile-account .account-row p {
+  margin-bottom: 0;
+}
+
+.profile-account .account-row .btn {
+  flex-shrink: 0;
+  padding: 10px 20px;
+}
+
+@media (max-width: 480px) {
+  .account-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+}
+
+.btn-danger {
+  background: #b91c1c;
+  color: #fff;
+  border: 2px solid #b91c1c;
+}
+
+.btn-danger:hover {
+  background: #991b1b;
+  border-color: #991b1b;
+}
+
+.btn-danger-outline {
+  background: transparent;
+  color: #b91c1c;
+  border: 2px solid #fca5a5;
+}
+
+.btn-danger-outline:hover {
+  background: #fef2f2;
+  border-color: #b91c1c;
+}
+
+.delete-list {
+  margin: 4px 0 16px 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.9rem;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+
+.delete-blocked {
+  margin-bottom: 4px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.delete-blocked[hidden],
+#delete-account-form[hidden] { display: none; }
+
+/* ── Two-step sign-in ──────────────────────────────────── */
+.second-step-list {
+  margin: 0 0 14px 18px;
+  display: grid;
+  gap: 6px;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.second-step-qr {
+  display: block;
+  width: 180px;
+  height: 180px;
+  margin: 0 auto 10px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: #fff;
+}
+
+.second-step-qr:not([src]) {
+  background: var(--color-bg);
+}
+
+.second-step-secret {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 0.9rem;
+  letter-spacing: 0.04em;
+  word-break: break-all;
+  user-select: all;
+}
+
+.second-step-setup + form,
+.second-step-setup[hidden] + form {
+  margin-top: 14px;
+}
+
+.second-step-code {
+  font-size: 1.3rem;
+  letter-spacing: 0.3em;
+  text-align: center;
+}
+
+.second-step-logout {
+  margin-top: 10px;
+}
+
+/* ── Trust Team overview ───────────────────────────────── */
+.trust-overview {
+  margin-bottom: 18px;
+}
+
+.trust-overview[hidden] { display: none; }
+
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 10px;
+}
+
+.overview-card {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 14px;
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  font-family: var(--font-sans);
+  text-align: left;
+  color: var(--color-text);
+}
+
+button.overview-card {
+  cursor: pointer;
+}
+
+button.overview-card:hover {
+  border-color: var(--color-primary);
+}
+
+.overview-card.is-warn {
+  border-color: #fca5a5;
+  background: #fff7f7;
+}
+
+.overview-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+}
+
+.overview-value {
+  font-size: 1.35rem;
+  font-weight: 800;
+}
+
+.overview-note {
+  font-size: 0.75rem;
+  color: var(--color-text-hint);
+}
+
+/* ── Share your impact ─────────────────────────────────── */
+.share-impact-row {
+  display: flex;
+  justify-content: flex-end;
+  margin: -4px 0 14px;
+}
+
+.share-impact-row[hidden] { display: none; }
+
+.share-impact-row .btn {
+  width: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+}
+
+.impact-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 340px;
+  aspect-ratio: 1;
+  margin: 4px auto 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.impact-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  font-size: 0.9rem;
+}
+
+.impact-option input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--color-primary);
+}

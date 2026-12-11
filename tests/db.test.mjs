@@ -30,6 +30,8 @@ await db.exec(`
   );
   create function auth.uid() returns uuid language sql stable as
     $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  create function auth.jwt() returns jsonb language sql stable as
+    $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
   grant usage on schema auth to anon, authenticated;
 
   create schema storage;
@@ -67,10 +69,14 @@ async function createUser(email, fullName, role = 'donor') {
   return rows[0].id;
 }
 
-/* Run SQL as an API caller: 'anon', or a user id (signed in as 'authenticated') */
+/* Run SQL as an API caller: 'anon', or a user id (signed in as 'authenticated').
+   Sessions have passed two-step sign-in ('aal2') unless `level` says otherwise. */
+let level = 'aal2';
 async function as(who, sql, params = []) {
   await db.exec('reset role');
   await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [who === 'anon' ? '' : who]);
+  await db.query(`select set_config('request.jwt.claims', $1, false)`,
+    [who === 'anon' ? '{"role":"anon"}' : JSON.stringify({ sub: who, role: 'authenticated', aal: level })]);
   await db.exec(`set role ${who === 'anon' ? 'anon' : 'authenticated'}`);
   try {
     return (await db.query(sql, params)).rows;
@@ -594,8 +600,90 @@ const amaUnread = await unread(ama);
 await as(kofi, `select mark_notifications_read()`);
 check('marking them read clears only your own', [await unread(kofi), await unread(ama)], [0, amaUnread]);
 
+/* ---------- two-step sign-in for the Trust Team ---------- */
+const stepTarget = await postAs(ama, { title: 'Two-step target', proofPath: `${ama}/x-fees.pdf`, proofName: 'fees.pdf' });
+level = 'aal1';
+check('without the second step, the Trust Team cannot review', [
+  await attempt(trust, `select set_need_checks($1, true, null, null)`, [stepTarget]),
+  await attempt(trust, `select set_need_verification($1, 'verified')`, [stepTarget]),
+], ['Only the Trust Team can verify needs.', 'Only the Trust Team can verify needs.']);
+check('or read ID details and other people\'s profiles', [
+  (await as(trust, `select count(*)::int as n from need_details`))[0].n,
+  (await as(trust, `select count(*)::int as n from profiles`))[0].n,
+], [0, 1]);
+check('or see the overview', await attempt(trust, `select trust_overview()`), 'Only the Trust Team can see this.');
+check('and still cannot give, post or report', [
+  await attempt(trust, `select contribute($1, 1, 'momo')`, [school]),
+  await attempt(trust, `select post_need('x', 'Rent', 'y', 10, 'ghana_card', 'GHA-123456789-0', $1, 'school', 'Accra Academy', '024 123 4567', 'Invoice 17', null, null, null)`, [`${trust}/id.jpg`]),
+  await attempt(trust, `select report_need($1, 'scam', null)`, [school]),
+], ["Trust Team accounts can't contribute.", "Trust Team accounts can't post requests.",
+  'Trust Team members act on requests from the review queue instead of reporting them.']);
+check('ordinary accounts work as before without it', await attempt(kofi, `select contribute($1, 1, 'momo')`, [school]), 'ok');
+level = 'aal2';
+check('after the second step, reviewing works', await attempt(trust, `select set_need_checks($1, true, null, null)`, [stepTarget]), 'ok');
+
+/* ---------- the Trust Team overview ---------- */
+const overview = (await as(trust, `select trust_overview() as o`))[0].o;
+check('it has every number', Object.keys(overview).sort(), ['donors', 'endingSoon', 'gifts', 'open', 'openReports', 'paidCount', 'paidOut',
+  'paused', 'payoutHours', 'pending', 'posted30', 'raised', 'raised30', 'reviewHours', 'toPayOut']);
+const truth = (await admin(`select (select count(*) from needs where verification_status = 'pending')::int as pending,
+  (select sum(amount) from contributions)::float as raised, (select count(*) from contributions)::int as gifts,
+  (select count(*) from need_reports where status = 'open')::int as reports, (select coalesce(sum(amount), 0) from payouts)::float as paid`))[0];
+check('and they add up', [overview.pending, Number(overview.raised), overview.gifts, overview.openReports, Number(overview.paidOut)],
+  [truth.pending, truth.raised, truth.gifts, truth.reports, truth.paid]);
+check('only the Trust Team sees it', [await attempt(kofi, `select trust_overview()`), denied(await attempt('anon', `select trust_overview()`))],
+  ['Only the Trust Team can see this.', true]);
+
+/* ---------- phone notifications ---------- */
+const device = ['https://push.example.com/send/abc123', 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM', 'tBHItJI5svbpez7KI4CCXg'];
+await as(kofi, `select save_push_subscription($1, $2, $3)`, device);
+const deviceOwner = async () => (await admin(`select user_id from push_subscriptions where endpoint = $1`, [device[0]]))[0]?.user_id ?? null;
+check('turning them on saves the device', await deviceOwner(), kofi);
+check('nobody reads devices directly', [denied(await attempt(kofi, `select * from push_subscriptions`)),
+  denied(await attempt(kofi, `insert into push_subscriptions (endpoint, user_id, p256dh, auth) values ('https://x.example/1', $1, $2, $3)`, [kofi, device[1], device[2]])),
+  denied(await attempt('anon', `select save_push_subscription($1, $2, $3)`, device))], [true, true, true]);
+await as(ama, `select save_push_subscription($1, $2, $3)`, device);
+check('a shared phone follows whoever turned them on last', await deviceOwner(), ama);
+await as(kofi, `select remove_push_subscription($1)`, [device[0]]);
+check("you can't turn off someone else's device", await deviceOwner(), ama);
+await as(ama, `select remove_push_subscription($1)`, [device[0]]);
+check('turning them off forgets the device', await deviceOwner(), null);
+check('only https push addresses are accepted', /check constraint/.test(await attempt(kofi, `select save_push_subscription('http://insecure.example/1', $1, $2)`, device.slice(1))), true);
+for (let i = 0; i < 12; i++) await as(kofi, `select save_push_subscription($1, $2, $3)`, [`https://push.example.com/send/k${i}`, device[1], device[2]]);
+check('ten devices each at most, newest kept', (await admin(`select count(*)::int as n, bool_or(endpoint like '%/k11') as newest from push_subscriptions where user_id = $1`, [kofi]))[0],
+  { n: 10, newest: true });
+
+/* ---------- deleting your account ---------- */
+const leaver = await createUser('leaver@example.com', 'Abena Leaver');
+const leaverNeed = await postAs(leaver, { title: 'Nobody gave to this' });
+const schoolBefore = await need(school);
+await as(leaver, `select contribute($1, 2, 'momo')`, [school]);
+const withGift = await need(school);
+await as(leaver, `select save_push_subscription('https://push.example.com/send/leaver', $1, $2)`, device.slice(1));
+check('nothing stops an ordinary account', (await as(leaver, `select account_deletion_blocker() as r`))[0].r, null);
+check('visitors cannot delete anything', denied(await attempt('anon', `select delete_my_account()`)), true);
+await as(leaver, `select delete_my_account()`);
+check('the sign-in, profile and device are gone', (await admin(`select
+  (select count(*) from auth.users where id = $1)::int as users, (select count(*) from profiles where id = $1)::int as profiles,
+  (select count(*) from push_subscriptions where user_id = $1)::int as devices`, [leaver]))[0], { users: 0, profiles: 0, devices: 0 });
+check('a request nobody gave to is removed', (await admin(`select count(*)::int as n from needs where id = $1`, [leaverNeed]))[0].n, 0);
+check('their gift stays in the totals, anonymous and nameless',
+  [await need(school), (await admin(`select donor_id, donor_name, anonymous from contributions where need_id = $1 and donor_name = 'Former member'`, [school]))[0]],
+  [withGift, { donor_id: null, donor_name: 'Former member', anonymous: true }]);
+check('(the gift counted)', withGift.raised, schoolBefore.raised + 2);
+
+const waiting = await createUser('waiting@example.com', 'Kojo Waiting', 'seeker');
+const waitingNeed = await postAs(waiting, { title: 'Gifts not yet paid out' });
+await admin(`update needs set amount_raised = 5 where id = $1`, [waitingNeed]);
+check('not while a request with gifts awaits payout', await attempt(waiting, `select delete_my_account()`),
+  "One of your requests has received gifts and hasn't been paid out yet. You can delete your account once it has been paid out.");
+check('and not for the Trust Team', (await as(trust, `select account_deletion_blocker() as r`))[0].r,
+  "Trust Team accounts can't be deleted here. Ask the project owner to take you off the Trust Team first.");
+check('the account is still there after a refusal', (await admin(`select count(*)::int as n from profiles where id = $1`, [waiting]))[0].n, 1);
+
 /* ---------- running the newest migrations a second time ---------- */
-for (const file of ['20261215000000_anonymous_gifts.sql', '20261216000000_reports_and_thanks.sql', '20261217000000_notifications_and_safety.sql']) {
+for (const file of ['20261215000000_anonymous_gifts.sql', '20261216000000_reports_and_thanks.sql', '20261217000000_notifications_and_safety.sql',
+  '20261218000000_two_step_push_and_accounts.sql']) {
   check(`${file} can be run again`, await db.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8')).then(() => 'ok', e => e.message), 'ok');
 }
 check('without losing anything', [(await admin(`select count(*)::int as n from need_reports`))[0].n, (await admin(`select count(*)::int as n from need_updates`))[0].n], [8, 6]);

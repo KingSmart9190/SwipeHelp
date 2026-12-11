@@ -162,7 +162,7 @@ The app is plain files with no build step, so any static host can serve the `fro
 
 The live site is https://swipehelp.netlify.app. Add the site address to Supabase's Site URL and Redirect URLs (step 4 above).
 
-The site can be installed as an app ([manifest.webmanifest](frontend/manifest.webmanifest)) and opens without a connection ([sw.js](frontend/sw.js) keeps a copy of the app's files, never data). If you move it to another address, change `og:url` and `og:image` in `index.html`: link previews need the full address. If you rename or add a script or stylesheet, update the list at the top of `sw.js` and raise its cache name (`swipehelp-v1` to `v2`).
+The site can be installed as an app ([manifest.webmanifest](frontend/manifest.webmanifest)) and opens without a connection ([sw.js](frontend/sw.js) keeps a copy of the app's files, never data). If you move it to another address, change `og:url` and `og:image` in `index.html`: link previews need the full address. If you rename or add a script or stylesheet, update the list at the top of `sw.js` and raise its cache name (for example `swipehelp-v2` to `v3`).
 
 ### What is stored
 
@@ -177,6 +177,7 @@ The site can be installed as an app ([manifest.webmanifest](frontend/manifest.we
 | `need_updates` | The poster's thank-you notes after a payout | The poster, the request's donors and the Trust Team |
 | `need_reports` | Reports that a request is a scam, a duplicate or offensive | The person who reported it; the Trust Team |
 | `need_resubmissions` | Why a request was rejected and the poster's reply | The poster; the Trust Team |
+| `push_subscriptions` | Each device that turned on phone notifications. Saved and removed only through functions | Nobody directly; the send-push function |
 | `notifications` | Messages for the bell: reviews, gifts, payouts, thank-yous and (for the Trust Team) reports. Written only by database triggers | The user it is for |
 | `saved_needs`, `skipped_needs` | Each user's lists | The user |
 | `copy_requests` | Requests for a redacted document | The user; the Trust Team |
@@ -188,13 +189,36 @@ Totals are recounted from the contributions by a trigger. Gifts go through the `
 
 ### Trust Team
 
-Mark a reviewer by setting `is_trust_team` to true on their row in `profiles`. They then sign in to the review queue instead of the donor app: they tick the ID, document and payee checks, verify or reject requests, and record payouts with a receipt once a request is funded. Each decision and payout belongs to the reviewer who made it, and every step is kept in `review_log`.
+Mark a reviewer by setting `is_trust_team` to true on their row in `profiles`.
+
+Trust Team accounts use **two-step sign-in**: after the password they enter a 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator and the like). The first time they log in, the app shows a QR code to set it up. The database refuses every Trust Team action from a session that hasn't passed this step, so a stolen password alone can't approve requests or record payouts. It uses Supabase's built-in TOTP, which is on by default (**Authentication → Multi-Factor**). If a reviewer loses their phone, delete their factor under **Authentication → Users → (the user) → Multi-Factor**; they set it up again at their next login.
+
+The top of the review queue has an **overview**: requests waiting for review, to pay out, reported and paused; how much has been raised and paid out; and the average time to review a request and to pay it out. They then sign in to the review queue instead of the donor app: they tick the ID, document and payee checks, verify or reject requests, and record payouts with a receipt once a request is funded. Each decision and payout belongs to the reviewer who made it, and every step is kept in `review_log`.
 
 Anyone signed in can report a request once. When three people have open reports on it, it is paused: it takes no gifts and leaves the **To pay out** list until it is dealt with. Reports appear under **Reported** in the review queue, with who sent them. Dismissing them reopens the request; removing it rejects it with a note its poster sees. A paused request can't be paid out until its reports are dealt with, and if a removed request is sent back for review, the reviewer sees the reports that removed it.
 
 ### Notifications
 
 The bell in the top bar counts unread notifications and opens a list of them; opening it marks them read. Triggers in the database write them when a request is verified, rejected, paused, reopened, given to or paid out, when a request you gave to is paid out or sends a thank-you, and, for the Trust Team, when a request is reported. New ones arrive live through Realtime. Nothing is emailed yet.
+
+### Phone notifications
+
+People can turn on notifications for a device under **Profile → Account**, and then get each notification on that phone or computer even with SwipeHelp closed. On iPhone and iPad this works only once SwipeHelp is added to the Home Screen. Logging out turns them off for that device.
+
+Notifications are sent by the [send-push](supabase/functions/send-push/index.ts) Edge Function. To set it up:
+
+1. The key pair: the public key is `pushPublicKey` in `frontend/js/config.js`. Its private half and a webhook secret are in `supabase/functions/.env` on the machine that made them; that file is never committed. To make a new pair, run `npx web-push generate-vapid-keys` and update both places.
+2. **Edge Functions → Secrets**: add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `PUSH_WEBHOOK_SECRET` with the values from that file.
+3. **Edge Functions → Deploy a new function → Via Editor**: name it `send-push`, paste in `supabase/functions/send-push/index.ts` and deploy. In its settings, turn off **Enforce JWT verification** (the function checks the webhook secret instead). With the CLI: `npx supabase functions deploy send-push --no-verify-jwt`.
+4. **Database → Webhooks → Create a new hook**: table `notifications`, event **Insert**, type **Supabase Edge Functions**, function `send-push`, method POST, and an HTTP header `x-push-secret` set to the `PUSH_WEBHOOK_SECRET` value.
+
+Until this is done the option still appears, but nothing is sent.
+
+### Your account
+
+**Profile → Account** also lets people change their password, download their data as a JSON file (profile, requests, gifts, saved requests, reports and notifications), and delete their account. Deleting removes the sign-in, profile, lists, reports and notifications, and requests nobody gave to. Gifts stay in each request's total, shown as anonymous, and paid-out requests stay as a record without the poster's name, so totals and receipts stay correct. An account can't be deleted while one of its requests has gifts waiting to be paid out, and Trust Team accounts are removed by the project owner. Files the person uploaded stay in private storage, readable only by the Trust Team; remove them under **Storage** if needed.
+
+Donors can also **share their impact** from My Impact: the app draws a picture ("I've helped 3 people") to post on WhatsApp, Instagram and the like. It never names the people helped, and the amount is left off unless they choose to show it.
 
 ## Tests
 

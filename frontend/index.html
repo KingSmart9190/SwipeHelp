@@ -483,6 +483,81 @@
       <ul class="notif-list" id="notif-list"></ul>
     </div>
 
+    <!-- Two-step sign-in for Trust Team accounts. It can't be dismissed: Log out is the way out. -->
+    <div class="modal-overlay" id="modal-second-step" role="dialog" aria-modal="true" aria-labelledby="second-step-title" data-locked>
+      <div class="modal-box">
+        <h2 class="modal-title" id="second-step-title">Two-step sign-in</h2>
+        <p class="modal-sub" id="second-step-sub"></p>
+        <div class="second-step-setup" id="second-step-setup" hidden>
+          <ol class="second-step-list">
+            <li>Install an authenticator app on your phone, such as Google Authenticator or Microsoft Authenticator.</li>
+            <li>In the app, add an account and scan this code.</li>
+            <li>Type the 6-digit code the app shows.</li>
+          </ol>
+          <img class="second-step-qr" id="second-step-qr" alt="QR code to scan with your authenticator app" width="180" height="180" />
+          <p class="form-hint">Can't scan it? Enter this key in the app instead:<br /><code class="second-step-secret" id="second-step-secret"></code></p>
+        </div>
+        <form id="second-step-form" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="second-step-code">6-digit code from the app</label>
+            <input class="form-control second-step-code" type="text" id="second-step-code" name="code" inputmode="numeric"
+              autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required />
+          </div>
+          <button type="submit" class="btn btn-primary">Confirm</button>
+          <button type="button" class="btn btn-outline second-step-logout" id="second-step-logout">Log out</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="modal-overlay" id="modal-delete-account" role="dialog" aria-modal="true" aria-labelledby="delete-account-title">
+      <div class="modal-box">
+        <button type="button" class="modal-close" data-close-modal aria-label="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+        <h2 class="modal-title" id="delete-account-title">Delete your account?</h2>
+        <ul class="delete-list">
+          <li>Your sign-in, profile, saved and skipped lists, notifications and reports are deleted.</li>
+          <li>Requests nobody gave to are deleted.</li>
+          <li>Gifts you made stay in each request's total, shown as anonymous, so the numbers stay right.</li>
+          <li>Paid-out requests stay as a record of where the money went, without your name.</li>
+        </ul>
+        <p class="delete-blocked" id="delete-blocked" role="alert" hidden></p>
+        <form id="delete-account-form" novalidate>
+          <div class="form-group">
+            <label class="form-label" for="delete-confirm">This can't be undone. Type DELETE to confirm.</label>
+            <input class="form-control" type="text" id="delete-confirm" name="confirm" autocomplete="off" autocapitalize="characters" required />
+          </div>
+          <div class="resubmit-actions">
+            <button type="submit" class="btn btn-danger">Delete my account</button>
+            <button type="button" class="btn btn-outline" data-close-modal>Cancel</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="modal-overlay" id="modal-share-impact" role="dialog" aria-modal="true" aria-labelledby="share-impact-title">
+      <div class="modal-box">
+        <button type="button" class="modal-close" data-close-modal aria-label="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+        <h2 class="modal-title" id="share-impact-title">Share your impact</h2>
+        <p class="modal-sub">Post it on WhatsApp, Instagram or anywhere else to bring more people to help. It never names the
+          people you helped.</p>
+        <img class="impact-preview" id="impact-preview" alt="" width="1080" height="1080" />
+        <label class="impact-option"><input type="checkbox" id="impact-amount" /> Show how much I gave</label>
+        <div class="resubmit-actions">
+          <button type="button" class="btn btn-primary" id="btn-impact-share" hidden>Share</button>
+          <button type="button" class="btn btn-outline" id="btn-impact-download">Download image</button>
+        </div>
+      </div>
+    </div>
+
     <div class="modal-overlay" id="modal-new-password" role="dialog" aria-modal="true" aria-labelledby="new-password-title">
       <div class="modal-box">
         <button type="button" class="modal-close" data-close-modal aria-label="Close">
@@ -492,7 +567,7 @@
           </svg>
         </button>
         <h2 class="modal-title" id="new-password-title">Choose a new password</h2>
-        <p class="modal-sub">You're signed in from your reset link. Choose a new password to finish.</p>
+        <p class="modal-sub" id="new-password-sub">You're signed in from your reset link. Choose a new password to finish.</p>
         <form id="new-password-form" novalidate>
           <div class="form-group">
             <label class="form-label" for="new-password">New password</label>
@@ -1208,15 +1283,35 @@
           <div class="profile-account">
             <p>This is a Trust Team account. Reviewers don't post requests or contribute, so nobody reviews a
               request they have a stake in. To give, use a personal account.</p>
+            <p>Two-step sign-in is on: each time you log in, you also enter a code from your authenticator app. If you
+              lose your phone, the project owner can reset it in Supabase.</p>
             <button type="button" class="btn btn-primary" data-nav="page-review">Open review queue</button>
           </div>
         </section>
 
         <section class="profile-section" aria-labelledby="profile-account-title">
           <h3 class="section-title" id="profile-account-title">Account</h3>
-          <div class="profile-account">
-            <p>Logging out ends your session on this device. Your saved requests and contributions stay in your account.</p>
-            <button type="button" class="btn btn-logout" id="btn-logout">Log out</button>
+          <div class="profile-account account-rows">
+            <div class="account-row" id="push-row" hidden>
+              <div><strong>Phone notifications</strong><p id="push-status"></p></div>
+              <button type="button" class="btn btn-outline" id="btn-push">Turn on</button>
+            </div>
+            <div class="account-row" id="password-row">
+              <div><strong>Password</strong><p>Change the password you log in with.</p></div>
+              <button type="button" class="btn btn-outline" id="btn-change-password">Change</button>
+            </div>
+            <div class="account-row">
+              <div><strong>Your data</strong><p>Download a copy of your profile, requests, gifts and notifications.</p></div>
+              <button type="button" class="btn btn-outline" id="btn-download-data">Download</button>
+            </div>
+            <div class="account-row">
+              <div><strong>Log out</strong><p>Logging out ends your session on this device. Your saved requests and contributions stay in your account.</p></div>
+              <button type="button" class="btn btn-logout" id="btn-logout">Log out</button>
+            </div>
+            <div class="account-row" id="delete-row">
+              <div><strong>Delete account</strong><p>Remove your account and personal details for good.</p></div>
+              <button type="button" class="btn btn-danger-outline" id="btn-delete-account">Delete</button>
+            </div>
           </div>
         </section>
 
@@ -1256,6 +1351,10 @@
         <p class="review-intro">Tick each check as you finish it. A request can be verified once all three are ticked.
           The note is shown to donors on the card. Pending and To pay out are shared by the whole team; the other
           tabs list only the requests you decided or paid, and only you can change them.</p>
+        <section class="trust-overview" id="trust-overview" aria-labelledby="overview-title" hidden>
+          <h3 class="section-title" id="overview-title">Overview</h3>
+          <div class="overview-grid" id="overview-grid"></div>
+        </section>
         <div class="review-tabs" id="review-tabs" role="group" aria-label="Show requests">
           <button type="button" class="review-tab" data-review-filter="pending" aria-pressed="true">Pending <span class="review-count"></span></button>
           <button type="button" class="review-tab" data-review-filter="payout" aria-pressed="false">To pay out <span class="review-count"></span></button>
@@ -1296,6 +1395,15 @@
 
       <div class="scroll-area">
         <div class="stat-cards" id="activity-stats"></div>
+        <div class="share-impact-row" id="share-impact-row" hidden>
+          <button type="button" class="btn btn-outline" id="btn-share-impact">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" />
+              <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
+            </svg>
+            Share your impact
+          </button>
+        </div>
         <div id="activity-list"></div>
       </div>
 

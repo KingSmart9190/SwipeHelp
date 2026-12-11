@@ -399,9 +399,9 @@ await test('modals', async () => {
 
 /* ---------- Supabase mode (with the stand-in client from fake-supabase.js) ---------- */
 const fakeClient = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-supabase.js'), 'utf8');
-async function loadRemote({ signedIn = true, width = 1440, trustTeam = false, query = '', sessionDelay = 0 } = {}) {
+async function loadRemote({ signedIn = true, width = 1440, trustTeam = false, query = '', sessionDelay = 0, before = '' } = {}) {
   const { identifier } = (await send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.__startSignedIn = ${signedIn};\nwindow.__trustTeam = ${trustTeam};\nwindow.__sessionDelay = ${sessionDelay};\n${fakeClient}`,
+    source: `window.__startSignedIn = ${signedIn};\nwindow.__trustTeam = ${trustTeam};\nwindow.__sessionDelay = ${sessionDelay};\n${before}\n${fakeClient}`,
   })).result;
   await load(width, { app: false, demo: false, query });
   await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
@@ -1554,6 +1554,174 @@ await test('supabase: a resubmitted request shows earlier reports', async () => 
   check('the reviewer sees it was removed after reports, and why',
     await evaluate(`${reviewItem('Remote pending rent')}.querySelector('.review-removed')?.textContent`),
     'It was removed after 2 reports: ' + (await evaluate(`[REPORT_REASONS.scam, REPORT_REASONS.duplicate].join(', ').toLowerCase()`)) + '.');
+});
+
+await test('supabase: Trust Team two-step sign-in, first time', async () => {
+  await loadRemote({ trustTeam: true, before: `window.__aal = 'aal1'; window.__factor = 'unverified';` });
+  const modalOpen = () => evaluate(`document.getElementById('modal-second-step').classList.contains('open')`);
+  check('a Trust Team session without the second step is asked for it, not let in',
+    [await modalOpen(), await evaluate(`AppState.user`), await evaluate(`AppState.currentPage`)], [true, null, 'page-landing']);
+  check('a setup left unfinished is cleared first', [await calls('auth mfa unenroll'), await calls('auth mfa enroll')], [['factor-old'], ['totp']]);
+  check('it shows the steps, a QR code and the key grouped in fours', await evaluate(`[!document.getElementById('second-step-setup').hidden,
+    document.getElementById('second-step-qr').src.startsWith('data:image/svg+xml'), document.getElementById('second-step-secret').textContent]`),
+    [true, true, 'JBSW Y3DP EHPK 3PXP']);
+  check('the code field is for one-time codes', await evaluate(`[document.activeElement.id, document.activeElement.autocomplete, document.activeElement.inputMode]`),
+    ['second-step-code', 'one-time-code', 'numeric']);
+  await key('Escape', 'Escape', 27);
+  await evaluate(`document.getElementById('modal-second-step').click()`);
+  check('Escape and clicking outside do not skip it', await modalOpen(), true);
+
+  await setValue('second-step-code', '12ab34');
+  check('only digits can be typed', await evaluate(`document.getElementById('second-step-code').value`), '1234');
+  await evaluate(`document.getElementById('second-step-form').requestSubmit()`); await sleep(100);
+  check('a short code is refused here', await lastToast(), 'Enter the 6-digit code from your authenticator app.');
+  await setValue('second-step-code', '999999');
+  await evaluate(`document.getElementById('second-step-form').requestSubmit()`); await sleep(300);
+  check('a wrong code says what to do', [await lastToast(), await modalOpen()],
+    ["That code didn't work. Codes change every 30 seconds, so enter the one showing now.", true]);
+  await setValue('second-step-code', '123456');
+  await evaluate(`document.getElementById('second-step-form').requestSubmit()`); await sleep(600);
+  check('the right code opens the review queue', [await modalOpen(), await evaluate(`AppState.currentPage`), await evaluate(`AppState.user.secondStep`)],
+    [false, 'page-review', null]);
+  check('and says it is on', await evaluate(`[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('Two-step sign-in is on'))`), true);
+});
+
+await test('supabase: Trust Team two-step sign-in, returning', async () => {
+  await loadRemote({ trustTeam: true, before: `window.__aal = 'aal1'; window.__factor = 'verified';` });
+  check('only the code is asked for', [await evaluate(`document.getElementById('modal-second-step').classList.contains('open')`),
+    await evaluate(`document.getElementById('second-step-setup').hidden`), await calls('auth mfa enroll')], [true, true, []]);
+  await evaluate(`document.getElementById('second-step-logout').click()`); await sleep(300);
+  check('Log out leaves instead', [await evaluate(`document.getElementById('modal-second-step').classList.contains('open')`),
+    await evaluate(`AppState.currentPage`), (await calls('auth signOut')).length], [false, 'page-landing', 1]);
+});
+
+await test('supabase: ordinary accounts have no second step', async () => {
+  await loadRemote();
+  check('they go straight in', [await evaluate(`document.getElementById('modal-second-step').classList.contains('open')`), await evaluate(`AppState.currentPage`),
+    await calls('auth mfa level')], [false, 'page-discover', []]);
+});
+
+await test('supabase: Trust Team overview', async () => {
+  await loadRemote({ trustTeam: true });
+  await evaluate(`navigate('page-review', { onEnter: renderReview })`); await sleep(500);
+  const cards = await evaluate(`[...document.querySelectorAll('#overview-grid .overview-card')].map(c => [...c.children].map(e => e.textContent))`);
+  check('it shows the numbers', cards, [
+    ['Waiting for review', '1'], ['To pay out', '1'], ['Open reports', '2'], ['Paused', '0', 'by reports'],
+    ['Taking gifts', '3', '1 ending within 7 days'], ['Raised', 'GH₵ 2,300.50', 'GH₵ 800 in the last 30 days'],
+    ['Paid out', 'GH₵ 500', '1 request'], ['Gifts', '14', 'from 9 donors'],
+    ['Time to review', '5.5 hrs', 'average, last 90 days'], ['Time to pay out', '30 hrs', 'after the last gift, last 90 days']]);
+  check('open reports stand out', await evaluate(`document.querySelector('[data-overview-tab=reported]').classList.contains('is-warn')`), true);
+  await evaluate(`document.querySelector('[data-overview-tab=reported]').click()`); await sleep(100);
+  check('a card opens its tab', [await evaluate(`AppState.reviewFilter`), await evaluate(`document.activeElement.dataset.reviewFilter`)], ['reported', 'reported']);
+  await evaluate(`__overview = { pending: 0, toPayOut: 0, openReports: 0, paused: 0, open: 0, endingSoon: 0, raised: 0, raised30: 0, paidOut: 0, paidCount: 0, gifts: 0, donors: 0, reviewHours: 0.2, payoutHours: 100 }; renderTrustOverview()`); await sleep(200);
+  check('short and long times read well', await evaluate(`[...document.querySelectorAll('#overview-grid .overview-value')].slice(-2).map(e => e.textContent)`), ['12 min', '4.2 days']);
+  await evaluate(`__fail['rpc trust_overview'] = { message: 'boom' }; renderTrustOverview()`); await sleep(200);
+  check('if it fails, the queue still works without it', [await evaluate(`document.getElementById('trust-overview').hidden`), await evaluate(`document.querySelectorAll('[data-review-filter]').length`)], [true, 6]);
+  for (const w of [375, 1440]) {
+    await evaluate(`delete __fail['rpc trust_overview']; renderTrustOverview()`);
+    await send('Emulation.setDeviceMetricsOverride', { width: w, height: 900, deviceScaleFactor: 1, mobile: w < 900 }); await sleep(300);
+    check(`overview ${w}px fits`, await evaluate(`document.getElementById('overview-grid').getBoundingClientRect().right <= ${w}`), true);
+  }
+});
+
+await test('supabase: account settings', async () => {
+  await loadRemote();
+  await evaluate(`navigate('page-profile', { onEnter: renderProfile })`); await sleep(300);
+  check('opened from a file, there are no phone notifications', await evaluate(`document.getElementById('push-row').hidden`), true);
+  /* Stand in for the browser's push service, as on a real https site */
+  await evaluate(`(() => {
+    let sub = null;
+    const fake = { endpoint: 'https://push.example.com/send/1', toJSON: () => ({ endpoint: 'https://push.example.com/send/1', keys: { p256dh: 'p'.repeat(40), auth: 'a'.repeat(16) } }),
+      unsubscribe: async () => { sub = null; return true; } };
+    const reg = { pushManager: { getSubscription: async () => sub, subscribe: async o => { window.__pushKeyLength = o.applicationServerKey.length; sub = fake; return fake; } } };
+    window.__permission = 'default';
+    Object.defineProperty(Notification, 'permission', { configurable: true, get: () => __permission });
+    Notification.requestPermission = async () => (__permission = window.__answer || 'granted');
+    Object.defineProperty(navigator.serviceWorker, 'ready', { configurable: true, get: () => Promise.resolve(reg) });
+    navigator.serviceWorker.getRegistration = async () => reg;
+    window.pushAvailable = () => true;
+    Backend.pushKey = 'BLadUKdc8hHcnav7kaJkZ3g5yEM5SHL4etC3fcxYx7E2f-L3NPzaZB3JeNspfIkaXlF3pfIGYHj93H5mXMdqMIs';
+  })(); renderProfile()`); await sleep(200);
+  check('the account section lists each setting', await evaluate(`[...document.querySelectorAll('.account-row')].filter(r => !r.hidden).map(r => r.querySelector('strong').textContent)`),
+    ['Phone notifications', 'Password', 'Your data', 'Log out', 'Delete account']);
+  const pushState = () => evaluate(`[document.getElementById('btn-push').textContent, document.getElementById('push-status').textContent.split('.')[0]]`);
+  check('phone notifications start off', await pushState(), ['Turn on', 'Get a notification on this device when something happens, even with SwipeHelp closed']);
+  await evaluate(`window.__answer = 'denied'; document.getElementById('btn-push').click()`); await sleep(300);
+  check('if the browser says no, it explains how to allow them', [await lastToast(), await evaluate(`document.getElementById('btn-push').disabled`)],
+    ["Notifications are blocked for SwipeHelp in this browser. Allow them in the browser's site settings, then try again.", true]);
+  await evaluate(`window.__permission = 'default'; window.__answer = 'granted'; renderProfile()`); await sleep(200);
+  await evaluate(`document.getElementById('btn-push').click()`); await sleep(300);
+  check('turning them on saves this device with the site key', [await calls('rpc save_push_subscription'), await evaluate(`__pushKeyLength`), await pushState()],
+    [[{ p_endpoint: 'https://push.example.com/send/1', p_p256dh: 'p'.repeat(40), p_auth: 'a'.repeat(16) }], 65, ['Turn off', 'On for this device']]);
+  await evaluate(`document.getElementById('btn-push').click()`); await sleep(300);
+  check('turning them off forgets this device', [await calls('rpc remove_push_subscription'), (await pushState())[0]],
+    [[{ p_endpoint: 'https://push.example.com/send/1' }], 'Turn on']);
+  await evaluate(`document.getElementById('btn-push').click()`); await sleep(300);
+
+  await evaluate(`document.getElementById('btn-change-password').click()`); await sleep(200);
+  check('Change opens the password form, worded for a change',
+    [await evaluate(`document.getElementById('modal-new-password').classList.contains('open')`), await evaluate(`document.getElementById('new-password-title').textContent`)],
+    [true, 'Change your password']);
+  await setValue('new-password', 'new-horse-battery'); await setValue('new-password-confirm', 'new-horse-battery');
+  await evaluate(`document.getElementById('new-password-form').requestSubmit()`); await sleep(300);
+  check('and saves it', [await calls('auth updateUser'), await lastToast()], [[['password']], 'Your password has been changed.']);
+
+  await evaluate(`window.__downloads = []; URL.createObjectURL = b => { __downloads.push(b); return 'blob:test'; }; HTMLAnchorElement.prototype.click = function () { __downloads.push(this.download); };
+    document.getElementById('btn-download-data').click()`); await sleep(200);
+  const exported = await evaluate(`(async () => [__downloads[1], JSON.parse(await __downloads[0].text())])()`);
+  check('Download saves a dated JSON file', /^swipehelp-my-data-\d{4}-\d\d-\d\d\.json$/.test(exported[0]), true);
+  check('with the profile, requests, gifts, saved, reports and notifications', [Object.keys(exported[1]), exported[1].profile, exported[1].savedRequests],
+    [['exportedAt', 'profile', 'requests', 'gifts', 'savedRequests', 'reportedRequests', 'notifications'],
+      { name: 'Kofi Asante', email: 'kofi@example.com', role: 'donor', trustTeam: false }, [{ id: 3, title: 'Remote rent' }]]);
+
+  await evaluate(`window.__deleteBlocker = "One of your requests has received gifts and hasn't been paid out yet."; document.getElementById('btn-delete-account').click()`); await sleep(300);
+  check('a reason it cannot be deleted yet is shown instead of the form',
+    await evaluate(`[document.getElementById('delete-blocked').textContent, document.getElementById('delete-account-form').hidden]`),
+    ["One of your requests has received gifts and hasn't been paid out yet.", true]);
+  await evaluate(`closeModals(); window.__deleteBlocker = null; document.getElementById('btn-delete-account').click()`); await sleep(300);
+  check('otherwise it explains what goes and what stays', await evaluate(`[document.getElementById('delete-account-form').hidden, document.querySelectorAll('.delete-list li').length, document.activeElement.id]`),
+    [false, 4, 'delete-confirm']);
+  await setValue('delete-confirm', 'delete it');
+  await evaluate(`document.getElementById('delete-account-form').requestSubmit()`); await sleep(200);
+  check('it needs DELETE typed', [await lastToast(), await calls('rpc delete_my_account')], ['Type DELETE to confirm.', []]);
+  await setValue('delete-confirm', 'delete');
+  await evaluate(`document.getElementById('delete-account-form').requestSubmit()`); await sleep(500);
+  check('then the account is deleted and you are signed out', [(await calls('rpc delete_my_account')).length, await calls('auth signOut'),
+    await evaluate(`AppState.currentPage`), await lastToast()], [1, ['local'], 'page-landing', 'Your account has been deleted.']);
+  check('and this device stops getting its notifications', (await calls('rpc remove_push_subscription')).length, 2);
+});
+
+await test('supabase: Trust Team settings', async () => {
+  await loadRemote({ trustTeam: true });
+  await evaluate(`navigate('page-profile', { onEnter: renderProfile })`); await sleep(300);
+  check('no Delete for Trust Team accounts', await evaluate(`document.getElementById('delete-row').hidden`), true);
+  check('the Trust Team section mentions two-step sign-in', await evaluate(`document.getElementById('profile-trust').textContent.includes('Two-step sign-in is on')`), true);
+});
+
+await test('demo: settings without a backend', async () => {
+  await load(1440);
+  await evaluate(`navigate('page-profile', { onEnter: renderProfile })`); await sleep(200);
+  check('no phone notifications in demo mode', await evaluate(`document.getElementById('push-row').hidden`), true);
+});
+
+await test('share your impact', async () => {
+  await load(1440);
+  await evaluate(`navigate('page-activity', { onEnter: renderActivity })`); await sleep(200);
+  check('nothing to share before giving', await evaluate(`document.getElementById('share-impact-row').hidden`), true);
+  await evaluate(`AppState.addToActivity({ type: 'donation', needId: AppState.needs[0].id, title: AppState.needs[0].title, name: AppState.needs[0].name, amount: 50 });
+    AppState.addToActivity({ type: 'donation', needId: AppState.needs[1].id, title: AppState.needs[1].title, name: AppState.needs[1].name, amount: 25.5 });
+    renderActivity()`);
+  check('after giving, it can be shared', await evaluate(`document.getElementById('share-impact-row').hidden`), false);
+  await evaluate(`document.getElementById('btn-share-impact').click()`); await sleep(800);
+  const preview = () => evaluate(`(() => { const i = document.getElementById('impact-preview'); return [i.src.startsWith('blob:'), i.alt, i.naturalWidth]; })()`);
+  check('it draws a square picture, without the amount by default', await preview(), [true, "I've helped 2 people on SwipeHelp.", 1080]);
+  await evaluate(`(() => { const c = document.getElementById('impact-amount'); c.checked = true; c.dispatchEvent(new Event('change')); })()`); await sleep(600);
+  check('the amount can be added', (await preview())[1], "I've helped 2 people on SwipeHelp, GH₵ 75.50 given.");
+  await evaluate(`window.__saved = []; const realURL = URL.createObjectURL.bind(URL); URL.createObjectURL = b => { __saved.push(b.type); return realURL(b); };
+    HTMLAnchorElement.prototype.click = function () { __saved.push(this.download); }; document.getElementById('btn-impact-download').click()`);
+  check('Download saves it as a PNG', await evaluate(`__saved`), ['image/png', 'swipehelp-impact.png']);
+  await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 800, deviceScaleFactor: 1, mobile: true }); await sleep(200);
+  check('the dialog fits a phone', await evaluate(`document.querySelector('#modal-share-impact .modal-box').getBoundingClientRect().right <= 375`), true);
 });
 
 check('no script errors on the page', pageErrors, []);
