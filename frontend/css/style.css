@@ -5363,6 +5363,12 @@ button.modal-link {
 
 .search-box:focus-within {
   border-color: var(--color-primary);
+  box-shadow: 0 0 0 3px rgba(21, 122, 82, 0.14);
+}
+
+/* The rounded box shows focus, so the field inside doesn't draw its own square ring */
+body.state-app .search-box input:focus-visible {
+  outline: none;
 }
 
 .search-box input {

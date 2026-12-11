@@ -364,7 +364,9 @@ await test('focus order', async () => {
         const nav = document.querySelector('#page-discover .bottom-nav');
         const navTop = nav && nav.offsetHeight ? nav.getBoundingClientRect().top : innerHeight;
         return [(e.getAttribute('aria-label') || e.innerText || '').trim().replace(/\\s+/g, ' '),
-          c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) >= 2,
+          /* The search field shows focus as a ring around its rounded box instead */
+          (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) >= 2)
+            || (!!e.closest('.search-box') && getComputedStyle(e.closest('.search-box')).boxShadow !== 'none'),
           !!e.closest('.bottom-nav') || (r.top >= 0 && r.bottom <= navTop + 1)];
       })()`);
       if (!info || (seen[0] && info[0] === seen[0][0])) break;
