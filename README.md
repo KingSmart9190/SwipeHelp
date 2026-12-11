@@ -177,6 +177,7 @@ The site can be installed as an app ([manifest.webmanifest](frontend/manifest.we
 | `need_updates` | The poster's thank-you notes after a payout | The poster, the request's donors and the Trust Team |
 | `need_reports` | Reports that a request is a scam, a duplicate or offensive | The person who reported it; the Trust Team |
 | `need_resubmissions` | Why a request was rejected and the poster's reply | The poster; the Trust Team |
+| `notifications` | Messages for the bell: reviews, gifts, payouts, thank-yous and (for the Trust Team) reports. Written only by database triggers | The user it is for |
 | `saved_needs`, `skipped_needs` | Each user's lists | The user |
 | `copy_requests` | Requests for a redacted document | The user; the Trust Team |
 | Storage `proofs` | Supporting documents and ID photos | The uploader; the Trust Team |
@@ -189,7 +190,11 @@ Totals are recounted from the contributions by a trigger. Gifts go through the `
 
 Mark a reviewer by setting `is_trust_team` to true on their row in `profiles`. They then sign in to the review queue instead of the donor app: they tick the ID, document and payee checks, verify or reject requests, and record payouts with a receipt once a request is funded. Each decision and payout belongs to the reviewer who made it, and every step is kept in `review_log`.
 
-Anyone signed in can report a request once. When three people have open reports on it, it is paused: it takes no gifts and leaves the **To pay out** list until it is dealt with. Reports appear under **Reported** in the review queue, with who sent them. Dismissing them reopens the request; removing it rejects it with a note its poster sees.
+Anyone signed in can report a request once. When three people have open reports on it, it is paused: it takes no gifts and leaves the **To pay out** list until it is dealt with. Reports appear under **Reported** in the review queue, with who sent them. Dismissing them reopens the request; removing it rejects it with a note its poster sees. A paused request can't be paid out until its reports are dealt with, and if a removed request is sent back for review, the reviewer sees the reports that removed it.
+
+### Notifications
+
+The bell in the top bar counts unread notifications and opens a list of them; opening it marks them read. Triggers in the database write them when a request is verified, rejected, paused, reopened, given to or paid out, when a request you gave to is paid out or sends a thank-you, and, for the Trust Team, when a request is reported. New ones arrive live through Realtime. Nothing is emailed yet.
 
 ## Tests
 

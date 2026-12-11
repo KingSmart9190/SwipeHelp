@@ -250,13 +250,17 @@ async function loadAppData() {
   if (AppState.currentPage === 'page-discover') renderDiscover();
   if (AppState.currentPage === 'page-activity') renderActivity();
   if (AppState.currentPage === 'page-profile') renderProfile();
+  loadNotifications();
 }
 
 /* Another window signed in as someone else. The browser shares one session between windows, so
    follow it rather than keep showing the old account. */
 async function switchAccount(user) {
   stopLiveUpdates();
+  closeNotifications(false);
   AppState.reset();
+  syncSearchControls();
+  renderBells();
   setFilter('all');
   showToast(`You signed in as ${user.name} in another window, so this window has switched to that account.`);
   await enterApp(user);
@@ -265,7 +269,10 @@ async function switchAccount(user) {
 function leaveApp(message) {
   stopLiveUpdates();
   closeProfileEdit();
+  closeNotifications(false);
   AppState.reset();
+  syncSearchControls();
+  renderBells();
   updateAvatar();
   setFilter('all');
   if (window._updateSidebarImpact) window._updateSidebarImpact();
@@ -428,14 +435,14 @@ function discoverList() {
   const filter = AppState.activeFilter;
   if (filter === 'saved') {
     return AppState.saved.map(findNeed)
-      .filter(n => n && !AppState.contributed.has(n.id) && !AppState.viewPassed.has(n.id));
+      .filter(n => n && !AppState.contributed.has(n.id) && !AppState.viewPassed.has(n.id) && matchesSearch(n));
   }
   if (filter === 'contributed') {
-    return contributedIds().filter(id => !AppState.viewPassed.has(id)).map(findNeed);
+    return contributedIds().filter(id => !AppState.viewPassed.has(id)).map(findNeed).filter(matchesSearch);
   }
-  const list = AppState.needs.filter(n => isOpenInFeed(n) && (filter === 'all' || n.category === filter));
+  const list = AppState.needs.filter(n => isOpenInFeed(n) && (filter === 'all' || n.category === filter) && matchesSearch(n));
   /* A request opened from a shared link comes first, even if it was skipped or saved before */
-  const shared = filter === 'all' && AppState.sharedNeedId ? findNeed(AppState.sharedNeedId) : null;
+  const shared = filter === 'all' && AppState.sharedNeedId && !searchActive() ? findNeed(AppState.sharedNeedId) : null;
   return shared ? [shared, ...list.filter(n => n !== shared)] : list;
 }
 
@@ -942,6 +949,9 @@ function showNoCards() {
     } else if (AppState.loadError) {
       h3.textContent = "Couldn't load requests";
       p.textContent  = AppState.loadError;
+    } else if (searchActive()) {
+      h3.textContent = 'No requests match your search';
+      p.textContent  = 'Try other words, or clear the search and filters.';
     } else if (saved) {
       h3.textContent = 'No saved requests right now';
       p.textContent  = 'Press Space or tap Save for later on any request to bookmark it here.';
@@ -957,7 +967,8 @@ function showNoCards() {
         ? 'You can look at the requests you skipped again, or post your own need.'
         : 'Come back later, or post your own need.';
     }
-    document.getElementById('btn-show-skipped').hidden = !hasSkipped;
+    document.getElementById('btn-show-skipped').hidden = !hasSkipped || searchActive();
+    document.getElementById('btn-clear-search').hidden = AppState.loading || !!AppState.loadError || !searchActive();
     /* The action buttons are about to hide; don't strand keyboard focus on them */
     const hadFocus = document.activeElement?.closest('.swipe-actions');
     noCards.classList.add('show');
@@ -1243,11 +1254,14 @@ let reviewReloadTimer = null;
 function startLiveUpdates() {
   stopLiveUpdates();
   stopWatchingNeeds = Backend.watchNeeds(applyLiveChange);
+  stopWatchingNotes = Backend.watchNotifications(AppState.user.id, addNotification);
 }
 
 function stopLiveUpdates() {
   stopWatchingNeeds();
   stopWatchingNeeds = () => {};
+  stopWatchingNotes();
+  stopWatchingNotes = () => {};
   clearTimeout(reviewReloadTimer);
 }
 
@@ -2431,9 +2445,13 @@ function buildResubmitHistory(need) {
   const latest = need.resubmissions?.[0];
   if (!latest) return '';
   const times = need.resubmissions.length;
+  /* Removed after reports before: say so, so the reviewer knows what to look for */
+  const upheld = (need.reports || []).filter(r => r.status === 'upheld');
+  const reasons = [...new Set(upheld.map(r => REPORT_REASONS[r.reason] || r.reason))].join(', ').toLowerCase();
   return `
     <div class="review-resubmitted">
       <p><strong>Resubmitted after being rejected${times > 1 ? ` (${times} times)` : ''}.</strong></p>
+      ${upheld.length ? `<p class="review-removed">It was removed after ${upheld.length} ${upheld.length === 1 ? 'report' : 'reports'}: ${escapeHtml(reasons)}.</p>` : ''}
       ${latest.reason ? `<p>Reason given: “${escapeHtml(latest.reason)}”</p>` : ''}
       <p>${latest.reply ? `The poster says: “${escapeHtml(latest.reply)}”` : 'The poster left no message.'}</p>
     </div>`;
@@ -2917,6 +2935,226 @@ async function renderLandingStats() {
 }
 
 /* ============================================================
+   NOTIFICATIONS
+   Written by the database (see 20261217000000_notifications_and_safety.sql) and read here.
+   Opening the list marks them read; new ones arrive live.
+   ============================================================ */
+let stopWatchingNotes = () => {};
+let notesOpener = null;
+
+const NOTE_ICONS = {
+  verified: '✔', rejected: '✖', paused: '⏸', reopened: '▶', gift: '💚',
+  paid_out: '🧾', gave_paid_out: '🧾', thanks: '💌', reported: '🚩',
+};
+
+async function loadNotifications() {
+  try {
+    AppState.notifications = await Backend.loadNotifications();
+  } catch {
+    return; /* The bell just stays empty; everything else still works */
+  }
+  renderBells();
+}
+
+function addNotification(note) {
+  if (AppState.notifications.some(n => n.id === note.id)) return;
+  AppState.notifications.unshift(note);
+  renderBells();
+  if (!document.getElementById('notif-panel').hidden) drawNotifications();
+  showToast(note.title);
+}
+
+function unreadCount() {
+  return AppState.notifications.filter(n => !n.read).length;
+}
+
+function renderBells() {
+  const unread = unreadCount();
+  document.querySelectorAll('[data-notif-bell]').forEach(bell => {
+    const count = bell.querySelector('.notif-count');
+    count.hidden = !unread;
+    count.textContent = !unread ? '' : unread > 9 ? '9+' : String(unread);
+    bell.setAttribute('aria-label', unread ? `Notifications, ${unread} unread` : 'Notifications');
+  });
+}
+
+function drawNotifications(unreadIds = new Set()) {
+  const list = document.getElementById('notif-list');
+  if (!AppState.notifications.length) {
+    list.innerHTML = `<li class="notif-empty">Nothing yet. You'll hear here when your requests are reviewed,
+      receive gifts or are paid out, and when requests you gave to send a thank-you.</li>`;
+    return;
+  }
+  list.innerHTML = AppState.notifications.map(n => `
+    <li>
+      <button type="button" class="notif-item${unreadIds.has(n.id) ? ' is-new' : ''}" data-note="${n.id}">
+        <span class="notif-icon" aria-hidden="true">${NOTE_ICONS[n.kind] || '🔔'}</span>
+        <span class="notif-text">
+          <strong>${escapeHtml(n.title)}</strong>
+          ${n.body ? `<span>${escapeHtml(n.body)}</span>` : ''}
+          <small>${unreadIds.has(n.id) ? 'New · ' : ''}${timeAgo(n.at)}</small>
+        </span>
+      </button>
+    </li>`).join('');
+  list.querySelectorAll('[data-note]').forEach(btn => btn.addEventListener('click', () => {
+    const note = AppState.notifications.find(n => n.id === Number(btn.dataset.note));
+    closeNotifications(false);
+    if (note) openNotificationTarget(note);
+  }));
+}
+
+/* Under the bell that opened it, kept on screen */
+function placeNotifications(bell) {
+  const panel = document.getElementById('notif-panel');
+  const r = bell.getBoundingClientRect();
+  const width = Math.min(380, window.innerWidth - 24);
+  panel.style.top = `${Math.round(r.bottom + 8)}px`;
+  panel.style.right = `${Math.max(12, Math.min(Math.round(window.innerWidth - r.right), window.innerWidth - width - 12))}px`;
+}
+
+function openNotifications(bell) {
+  const panel = document.getElementById('notif-panel');
+  notesOpener = bell;
+  placeNotifications(bell);
+  const unreadIds = new Set(AppState.notifications.filter(n => !n.read).map(n => n.id));
+  drawNotifications(unreadIds);
+  panel.hidden = false;
+  document.querySelectorAll('[data-notif-bell]').forEach(b => b.setAttribute('aria-expanded', String(b === bell)));
+  (panel.querySelector('.notif-item') || document.getElementById('notif-close')).focus();
+  if (unreadIds.size) {
+    AppState.notifications.forEach(n => { n.read = true; });
+    renderBells();
+    Backend.markNotificationsRead().catch(() => {});
+  }
+}
+
+function closeNotifications(restoreFocus = true) {
+  const panel = document.getElementById('notif-panel');
+  if (!panel || panel.hidden) return;
+  panel.hidden = true;
+  document.querySelectorAll('[data-notif-bell]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+  if (restoreFocus && notesOpener && document.contains(notesOpener)) notesOpener.focus();
+  notesOpener = null;
+}
+
+/* Where each notification leads: reports to the review queue, everything else to My Requests / My Impact */
+function openNotificationTarget(note) {
+  if (note.kind === 'reported' && AppState.user?.isTrustTeam) {
+    AppState.reviewFilter = 'reported';
+    navigate('page-review', { onEnter: renderReview });
+    return;
+  }
+  navigate('page-activity', { onEnter: renderActivity });
+  const track = document.querySelector(`#activity-list .request-track[data-id="${note.needId}"]`);
+  if (track) {
+    track.scrollIntoView({ block: 'center' });
+    track.focus({ preventScroll: true });
+  }
+}
+
+function initNotifications() {
+  document.querySelectorAll('[data-notif-bell]').forEach(bell => bell.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!document.getElementById('notif-panel').hidden && notesOpener === bell) closeNotifications();
+    else openNotifications(bell);
+  }));
+  document.getElementById('notif-close').addEventListener('click', () => closeNotifications());
+  document.addEventListener('click', e => {
+    if (!e.target.closest('#notif-panel, [data-notif-bell]')) closeNotifications(false);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && !document.getElementById('notif-panel').hidden) {
+      e.stopImmediatePropagation();
+      closeNotifications();
+    }
+  }, true);
+  /* Phones resize as the address bar hides; keep the list under its bell, or close it if the bell went away */
+  window.addEventListener('resize', () => {
+    if (!notesOpener) return;
+    if (notesOpener.getClientRects().length) placeNotifications(notesOpener);
+    else closeNotifications(false);
+  });
+  renderBells();
+}
+
+/* ============================================================
+   SEARCH AND FILTERS (Discover)
+   ============================================================ */
+function searchActive() {
+  const s = AppState.search;
+  return !!(s.text || s.location || s.endingSoon || s.almostFunded);
+}
+
+function matchesSearch(need) {
+  if (!need) return false;
+  const s = AppState.search;
+  if (s.text) {
+    const haystack = [need.title, need.story, need.storyMore, need.name, need.location, need.category].join(' ').toLowerCase();
+    if (!s.text.toLowerCase().split(/\s+/).filter(Boolean).every(word => haystack.includes(word))) return false;
+  }
+  if (s.location && need.location !== s.location) return false;
+  if (s.endingSoon) {
+    const days = daysLeft(need.deadline);
+    if (days === null || days < 0 || days > 7) return false;
+  }
+  /* Close to the goal, but still taking gifts */
+  if (s.almostFunded && !(need.goal > 0 && need.amount < need.goal && need.amount / need.goal >= 0.8)) return false;
+  return true;
+}
+
+/* The controls show what AppState.search holds; the location list comes from the requests loaded */
+function syncSearchControls() {
+  const s = AppState.search;
+  const input = document.getElementById('need-search');
+  if (!input) return;
+  if (input.value.trim() !== s.text) input.value = s.text;
+  const select = document.getElementById('filter-location');
+  const places = [...new Set(AppState.needs.map(n => n.location).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  if (s.location && !places.includes(s.location)) places.push(s.location);
+  const options = ['<option value="">Anywhere</option>', ...places.map(pl => `<option>${escapeHtml(pl)}</option>`)].join('');
+  if (select.innerHTML !== options) select.innerHTML = options;
+  select.value = s.location;
+  document.getElementById('filter-ending').checked = s.endingSoon;
+  document.getElementById('filter-almost').checked = s.almostFunded;
+  document.getElementById('filters-on').hidden = !(s.location || s.endingSoon || s.almostFunded);
+}
+
+function applySearch() {
+  syncSearchControls();
+  renderDiscover();
+}
+
+function clearSearch() {
+  AppState.search = { text: '', location: '', endingSoon: false, almostFunded: false };
+  applySearch();
+}
+
+function initSearch() {
+  const input = document.getElementById('need-search');
+  if (!input) return;
+  let typing;
+  input.addEventListener('input', () => {
+    clearTimeout(typing);
+    typing = setTimeout(() => {
+      AppState.search.text = input.value.trim();
+      applySearch();
+    }, 200);
+  });
+  const toggle = document.getElementById('btn-more-filters');
+  const panel = document.getElementById('more-filters');
+  toggle.addEventListener('click', () => {
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden) document.getElementById('filter-location').focus();
+  });
+  document.getElementById('filter-location').addEventListener('change', e => { AppState.search.location = e.target.value; applySearch(); });
+  document.getElementById('filter-ending').addEventListener('change', e => { AppState.search.endingSoon = e.target.checked; applySearch(); });
+  document.getElementById('filter-almost').addEventListener('change', e => { AppState.search.almostFunded = e.target.checked; applySearch(); });
+  document.getElementById('btn-clear-filters').addEventListener('click', () => { clearSearch(); input.focus(); });
+  document.getElementById('btn-clear-search').addEventListener('click', () => { clearSearch(); input.focus(); });
+}
+
+/* ============================================================
    INSTALLING THE APP
    Chrome and Edge offer an install prompt, shown from the profile page. iPhones and iPads
    have none, so there it says how to add SwipeHelp from the Share menu.
@@ -3012,6 +3250,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initProfileEdit();
   initReportForm();
   initInstall();
+  initNotifications();
+  initSearch();
 
   /* Category chip filters (mobile chips + desktop sidebar filters) */
   initChipFilters();
@@ -3147,11 +3387,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
   /* ---- Filter counts sync ---- */
   window._updateFilterCounts = function() {
-    const open = AppState.needs.filter(isOpenInFeed);
+    const open = AppState.needs.filter(n => isOpenInFeed(n) && matchesSearch(n));
     const countFor = cat => {
       if (cat === 'all') return open.length;
-      if (cat === 'saved') return AppState.saved.filter(id => !AppState.contributed.has(id)).length;
-      if (cat === 'contributed') return contributedIds().length;
+      if (cat === 'saved') return AppState.saved.filter(id => !AppState.contributed.has(id) && matchesSearch(findNeed(id) || {})).length;
+      if (cat === 'contributed') return contributedIds().filter(id => matchesSearch(findNeed(id))).length;
       return open.filter(n => n.category === cat).length;
     };
     /* Real totals in the sidebar, from the requests loaded */

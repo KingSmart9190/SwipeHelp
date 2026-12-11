@@ -995,7 +995,7 @@ const emit = (type, id, changes = {}) => evaluate(`__emitChange(${JSON.stringify
 
 await test('supabase: live updates for donors', async () => {
   await loadRemote();
-  check('the app listens for changes once signed in', await calls('channel subscribe'), ['needs-live']);
+  check('the app listens for changes once signed in', await calls('channel subscribe'), ['needs-live', 'notifications-live']);
   await emit('UPDATE', 1, { amount_raised: '1500', donor_count: 4 }); await sleep(150);
   check('a gift made elsewhere updates the card on screen',
     [await evaluate(`AppState.needs[0].amount`), await evaluate(`document.querySelector('.need-card .stats-pct').textContent`)], [1500, '75% funded']);
@@ -1023,7 +1023,7 @@ await test('supabase: live updates for donors', async () => {
   check('a request posted on another device shows in your own list', await evaluate(`AppState.myRequests.some(n => n.title === 'Posted on my phone')`), true);
 
   await evaluate(`leaveApp()`);
-  check('logging out stops listening', await calls('channel remove'), ['needs-live']);
+  check('logging out stops listening', await calls('channel remove'), ['needs-live', 'notifications-live']);
 });
 
 await test('supabase: live updates for the Trust Team', async () => {
@@ -1419,6 +1419,139 @@ await test('mobile landing menu', async () => {
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await sleep(200);
   check('growing to desktop closes it', [await menuState(), await evaluate(`getComputedStyle(document.getElementById('lh-menu')).display`)], [[false, 'false', 0], 'none']);
+});
+
+await test('supabase: notifications', async () => {
+  await loadRemote();
+  const bell = `document.querySelector('#page-discover [data-notif-bell]') || document.querySelector('.desktop-nav [data-notif-bell]')`;
+  const desktopBell = `document.querySelector('.desktop-nav [data-notif-bell]')`;
+  const badge = () => evaluate(`[${desktopBell}.querySelector('.notif-count').hidden, ${desktopBell}.querySelector('.notif-count').textContent, ${desktopBell}.getAttribute('aria-label')]`);
+  check('no notifications: no count', await badge(), [true, '', 'Notifications']);
+
+  await evaluate(`__db.notifications.push(
+    { id: 1, user_id: 'user-1', kind: 'gift', need_id: 1, title: 'You received a gift', body: 'Esi O. gave GH₵ 50 to Remote school fees.', created_at: new Date(Date.now() - 120000).toISOString(), read_at: null },
+    { id: 2, user_id: 'user-1', kind: 'verified', need_id: 1, title: 'Your request was verified', body: 'Remote school fees now shows the Verified badge to donors.', created_at: new Date(Date.now() - 7200000).toISOString(), read_at: new Date().toISOString() });
+    loadNotifications()`); await sleep(200);
+  check('loaded from the database, newest first', await evaluate(`AppState.notifications.map(n => [n.id, n.kind, n.read])`), [[1, 'gift', false], [2, 'verified', true]]);
+  check('the bell counts unread ones', await badge(), [false, '1', 'Notifications, 1 unread']);
+  check('every bell shows the same count', await evaluate(`[...document.querySelectorAll('[data-notif-bell] .notif-count')].every(c => c.textContent === '1' && !c.hidden)`), true);
+
+  await evaluate(`${desktopBell}.click()`); await sleep(150);
+  const panel = () => evaluate(`[!document.getElementById('notif-panel').hidden, ${desktopBell}.getAttribute('aria-expanded')]`);
+  check('the bell opens the list', await panel(), [true, 'true']);
+  check('the list shows each one, with the unread one marked new',
+    await evaluate(`[...document.querySelectorAll('#notif-list .notif-item')].map(b => [b.querySelector('strong').textContent, b.classList.contains('is-new'), b.querySelector('small').textContent])`),
+    [['You received a gift', true, 'New · 2 min ago'], ['Your request was verified', false, '2 hrs ago']]);
+  check('focus moves into the list', await evaluate(`document.activeElement.dataset.note`), '1');
+  check('opening it marks them read', [await calls('rpc mark_notifications_read'), await badge()], [[null], [true, '', 'Notifications']]);
+  check('the list sits on screen under the bell', await evaluate(`(() => { const p = document.getElementById('notif-panel').getBoundingClientRect();
+    const b = ${desktopBell}.getBoundingClientRect(); return [p.top >= b.bottom, p.right <= innerWidth, p.left >= 0]; })()`), [true, true, true]);
+
+  await key('Escape', 'Escape', 27);
+  check('Escape closes it and returns to the bell', [await panel(), await evaluate(`document.activeElement === ${desktopBell}`)], [[false, 'false'], true]);
+
+  await evaluate(`${desktopBell}.click()`); await sleep(100);
+  check('opening again does not mark read twice', (await calls('rpc mark_notifications_read')).length, 1);
+  await evaluate(`document.querySelector('.discover-main').click()`);
+  check('clicking outside closes it', (await panel())[0], false);
+
+  await evaluate(`__emitNote({ id: 3, kind: 'paid_out', need_id: 1, title: 'Your request was paid out', body: 'Remote school fees: the receipt is in My Requests.' })`); await sleep(150);
+  check('a new one arrives live, with a toast', [await badge(), await lastToast()], [[false, '1', 'Notifications, 1 unread'], 'Your request was paid out']);
+  await evaluate(`__emitNote({ id: 4, kind: 'gift', user_id: 'someone-else', title: 'Not yours' })`); await sleep(100);
+  check("someone else's does not arrive", await evaluate(`AppState.notifications.length`), 3);
+
+  await evaluate(`${desktopBell}.click()`); await sleep(100);
+  await evaluate(`document.querySelector('#notif-list [data-note="3"]').click()`); await sleep(300);
+  check('choosing one opens where it happened', [await evaluate(`AppState.currentPage`), (await panel())[0]], ['page-activity', false]);
+
+  await evaluate(`__fail['select notifications'] = { message: 'relation does not exist' }; AppState.notifications = []; loadNotifications()`); await sleep(200);
+  check('if they fail to load, the app carries on', [await evaluate(`AppState.currentPage`), await badge()], ['page-activity', [true, '', 'Notifications']]);
+  await evaluate(`delete __fail['select notifications']`);
+
+  await evaluate(`AppState.notifications = Array.from({ length: 12 }, (_, i) => ({ id: 100 + i, kind: 'gift', title: 'Gift', body: '', at: Date.now(), read: false })); renderBells()`);
+  check('more than nine shows 9+', (await badge()).slice(0, 2), [false, '9+']);
+
+  await evaluate(`leaveApp()`); await sleep(300);
+  check('signing out clears them', [await evaluate(`AppState.notifications.length`), await evaluate(`document.getElementById('notif-panel').hidden`)], [0, true]);
+});
+
+await test('supabase: reported notifications lead the Trust Team to Reported', async () => {
+  await loadRemote({ trustTeam: true });
+  await evaluate(`__emitNote({ id: 9, kind: 'reported', need_id: 2, title: 'A request was reported', body: 'Remote electricity bill: looks like a scam.' })`); await sleep(150);
+  await evaluate(`document.querySelector('.desktop-nav [data-notif-bell]').click()`); await sleep(100);
+  await evaluate(`document.querySelector('#notif-list [data-note="9"]').click()`); await sleep(400);
+  check('it opens the review queue on Reported', [await evaluate(`AppState.currentPage`), await evaluate(`AppState.reviewFilter`)], ['page-review', 'reported']);
+});
+
+await test('supabase: mobile notifications', async () => {
+  await loadRemote({ width: 375 });
+  await evaluate(`__emitNote({ id: 5, kind: 'thanks', need_id: 1, title: 'A thank-you from Ama M.', body: 'Remote school fees: "Thank you all!"' })`); await sleep(150);
+  const bell = `document.querySelector('#page-discover .topbar [data-notif-bell]')`;
+  check('the bell shows in the top bar', await evaluate(`${bell}.getClientRects().length > 0 && !${bell}.querySelector('.notif-count').hidden`), true);
+  await evaluate(`${bell}.click()`); await sleep(150);
+  check('the list fits the screen', await evaluate(`(() => { const r = document.getElementById('notif-panel').getBoundingClientRect(); return [r.left >= 0, r.right <= 375]; })()`), [true, true]);
+});
+
+await test('search and filters on Discover', async () => {
+  await load(1440);
+  const titles = () => evaluate(`discoverList().map(n => n.title)`);
+  const all = await titles();
+  const search = async text => { await setValue('need-search', text); await sleep(350); };
+  const first = await evaluate(`AppState.needs.find(n => isOpenInFeed(n))`);
+  const word = first.title.split(' ').find(w => w.length > 4);
+  await search(word.toUpperCase());
+  const found = await titles();
+  check('a search finds matching requests, ignoring case', found.length > 0 && found.length <= all.length && found.includes(first.title), true);
+  check('every match contains the word', await evaluate(`discoverList().every(n => [n.title, n.story, n.storyMore, n.name, n.location, n.category].join(' ').toLowerCase().includes(${JSON.stringify(word.toLowerCase())}))`), true);
+  check('the All count follows the search', await evaluate(`document.querySelector('[data-count-for=all]').textContent === String(discoverList().length)`), true);
+
+  await search('zzqx nothing matches');
+  check('no matches: a clear message and a way out',
+    await evaluate(`[document.querySelector('#no-cards-state h3').textContent, document.getElementById('btn-clear-search').hidden, document.getElementById('btn-show-skipped').hidden]`),
+    ['No requests match your search', false, true]);
+  await evaluate(`document.getElementById('btn-clear-search').click()`); await sleep(150);
+  check('clearing brings everything back', [await titles(), await evaluate(`document.getElementById('need-search').value`), await evaluate(`document.activeElement.id`)], [all, '', 'need-search']);
+
+  await evaluate(`document.getElementById('btn-more-filters').click()`);
+  check('Filters opens the extra filters', await evaluate(`[document.getElementById('more-filters').hidden, document.getElementById('btn-more-filters').getAttribute('aria-expanded')]`), [false, 'true']);
+  const places = await evaluate(`[...document.querySelectorAll('#filter-location option')].map(o => o.value)`);
+  check('locations come from the requests', places[0] === '' && places.length > 1, true);
+  await evaluate(`(() => { const s = document.getElementById('filter-location'); s.value = ${JSON.stringify(places[1])}; s.dispatchEvent(new Event('change')); })()`); await sleep(100);
+  check('location keeps only requests there', await evaluate(`discoverList().every(n => n.location === ${JSON.stringify(places[1])})`), true);
+  check('a dot shows filters are on', await evaluate(`document.getElementById('filters-on').hidden`), false);
+  await evaluate(`document.getElementById('btn-clear-filters').click()`); await sleep(100);
+  check('Clear all resets them', [await titles(), await evaluate(`document.getElementById('filters-on').hidden`), await evaluate(`document.getElementById('filter-location').value`)], [all, true, '']);
+
+  await evaluate(`(() => { const n = AppState.needs.find(n => isOpenInFeed(n)); n.deadline = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+    AppState.needs.filter(m => m !== n && isOpenInFeed(m)).forEach(m => { m.deadline = '2099-01-01'; }); window.__soon = n.title; })()`);
+  await evaluate(`(() => { const c = document.getElementById('filter-ending'); c.checked = true; c.dispatchEvent(new Event('change')); })()`); await sleep(100);
+  check('ending within 7 days', await titles(), [await evaluate(`__soon`)]);
+  await evaluate(`(() => { const c = document.getElementById('filter-ending'); c.checked = false; c.dispatchEvent(new Event('change')); })()`);
+
+  await evaluate(`(() => { const open = AppState.needs.filter(n => isOpenInFeed(n)); open.forEach(n => { n.amount = Math.round(n.goal * 0.3); });
+    open[0].amount = Math.round(open[0].goal * 0.85); window.__almost = open[0].title; })()`);
+  await evaluate(`(() => { const c = document.getElementById('filter-almost'); c.checked = true; c.dispatchEvent(new Event('change')); })()`); await sleep(100);
+  check('at least 80% funded', await titles(), [await evaluate(`__almost`)]);
+  check('words and filters combine', await evaluate(`(AppState.search.text = 'zzqx', discoverList().length)`), 0);
+  await evaluate(`clearSearch()`);
+});
+
+await test('search on mobile', async () => {
+  await load(375);
+  check('the search bar fits', await evaluate(`(() => { const r = document.querySelector('.discover-search').getBoundingClientRect(); return r.width > 0 && r.right <= 375; })()`), true);
+  await evaluate(`document.getElementById('btn-more-filters').click()`);
+  check('the filters fit', await evaluate(`document.getElementById('more-filters').getBoundingClientRect().right <= 375`), true);
+});
+
+await test('supabase: a resubmitted request shows earlier reports', async () => {
+  await loadRemote({ trustTeam: true });
+  await evaluate(`__db.need_resubmissions.push({ need_id: 4, rejection_reason: 'Removed after reports.', reply: 'It is real.', created_at: new Date().toISOString() });
+    __db.need_reports.push({ id: 7, need_id: 4, reporter_id: 'reporter-1', reason: 'scam', details: null, status: 'upheld', created_at: new Date().toISOString() },
+      { id: 8, need_id: 4, reporter_id: 'reporter-2', reason: 'duplicate', details: null, status: 'upheld', created_at: new Date().toISOString() });
+    renderReview()`); await sleep(300);
+  check('the reviewer sees it was removed after reports, and why',
+    await evaluate(`${reviewItem('Remote pending rent')}.querySelector('.review-removed')?.textContent`),
+    'It was removed after 2 reports: ' + (await evaluate(`[REPORT_REASONS.scam, REPORT_REASONS.duplicate].join(', ').toLowerCase()`)) + '.');
 });
 
 check('no script errors on the page', pageErrors, []);

@@ -418,8 +418,8 @@ check('resubmitting still works', await resubmit(ama, lockRejected), 'ok');
 check("the Trust Team's own changes are not blocked", await attempt(trust, `select set_need_checks($1, p_payee => false)`, [lockTest]), 'ok');
 
 /* ---------- live updates ---------- */
-check('requests are published for live updates',
-  (await admin(`select tablename from pg_publication_tables where pubname = 'supabase_realtime'`)).map(r => r.tablename), ['needs']);
+check('requests and notifications are published for live updates',
+  (await admin(`select tablename from pg_publication_tables where pubname = 'supabase_realtime' order by tablename`)).map(r => r.tablename), ['needs', 'notifications']);
 
 /* ---------- anonymous gifts ---------- */
 const anonNeed = await postAs(ama, { title: 'Anon test', goal: 100 });
@@ -524,11 +524,81 @@ check('a photo in use cannot be deleted', (await admin(`select count(*)::int as 
 for (let i = 0; i < 4; i++) await thanks(ama, `Update ${i + 2}`);
 check('at most five updates', await thanks(ama, 'One more'), 'You have already posted five updates on this request.');
 
+/* ---------- notifications ---------- */
+const noteNeed = await postAs(ama, { title: 'Notify test', goal: 30, proofName: 'quote.pdf' });
+/* The notifications someone has received since a point, oldest first */
+const notesFrom = async (who, sinceId = 0) => (await as(who, `select id, kind, title, body, need_id from notifications where id > $1 order by id`, [sinceId]));
+const lastNoteId = async () => (await admin(`select coalesce(max(id), 0)::int as id from notifications`))[0].id;
+const said = notes => notes.map(n => `${n.kind}: ${n.title} | ${n.body}`);
+
+let mark = await lastNoteId();
+await as(trust, `select set_need_checks($1, true, true, true)`, [noteNeed]);
+await as(trust, `select set_need_verification($1, 'verified', 'Checked.')`, [noteNeed]);
+check('the poster hears their request was verified', said(await notesFrom(ama, mark)),
+  ['verified: Your request was verified | Notify test now shows the Verified badge to donors.']);
+
+mark = await lastNoteId();
+await as(kofi, `select contribute($1, 10, 'momo')`, [noteNeed]);
+await as(esi2, `select contribute($1, 5.5, 'card', true)`, [noteNeed]);
+check('and about each gift, without the name when it was given anonymously', said(await notesFrom(ama, mark)),
+  ['gift: You received a gift | Kofi A. gave GH₵ 10 to Notify test.', 'gift: You received a gift | Someone gave GH₵ 5.50 to Notify test.']);
+check('donors are not told about their own gifts', (await notesFrom(kofi, mark)).length, 0);
+
+mark = await lastNoteId();
+await report(kofi, noteNeed, 'scam');
+check('the Trust Team hears about each report', said(await notesFrom(trust, mark)), ['reported: A request was reported | Notify test: looks like a scam.']);
+await report(esi2, noteNeed, 'duplicate');
+await report(yaw, noteNeed, 'other', 'Odd photo');
+check('the poster hears when reports pause it', said((await notesFrom(ama, mark)).filter(n => n.kind === 'paused')),
+  ['paused: Your request is paused | Notify test was reported by several people. Gifts are paused while the Trust Team checks it.']);
+
+/* Funded from the dashboard, since a paused request takes no gifts */
+await admin(`insert into contributions (need_id, donor_name, amount, method) values ($1, 'Esi O.', 14.5, 'seed')`, [noteNeed]);
+await as(trust, `insert into storage.objects (bucket_id, name) values ('receipts', $1)`, [`${noteNeed}/r.pdf`]);
+check('a paused request cannot be paid out, even when funded', await attempt(trust, `select record_payout($1, 'Accra Academy', 'MP77', $2, 'r.pdf')`, [noteNeed, `${noteNeed}/r.pdf`]),
+  'This request is paused because of reports. Deal with them under Reported first.');
+
+mark = await lastNoteId();
+await resolve(trust, noteNeed, 'dismissed');
+check('the poster hears when it reopens', said(await notesFrom(ama, mark)),
+  ['reopened: Your request is open again | Notify test was checked and can take gifts again.']);
+
+mark = await lastNoteId();
+check('then it can be paid out', await attempt(trust, `select record_payout($1, 'Accra Academy', 'MP77', $2, 'r.pdf')`, [noteNeed, `${noteNeed}/r.pdf`]), 'ok');
+check('the poster hears it was paid out', said(await notesFrom(ama, mark)),
+  ['paid_out: Your request was paid out | Notify test: the receipt is in My Requests. You can now thank the people who gave.']);
+check('and each donor once, even after several gifts', [said(await notesFrom(kofi, mark)), (await notesFrom(esi2, mark)).length],
+  [['gave_paid_out: A request you gave to was paid out | Notify test: see who was paid, and the receipt, in My Impact.'], 1]);
+
+mark = await lastNoteId();
+await as(ama, `select post_need_update($1, $2)`, [noteNeed, 'Thank you! The fees are paid.']);
+check('donors hear about the thank-you', [said(await notesFrom(kofi, mark)), (await notesFrom(esi2, mark)).length, (await notesFrom(ama, mark)).length],
+  [['thanks: A thank-you from Ama M. | Notify test: "Thank you! The fees are paid."'], 1, 0]);
+
+mark = await lastNoteId();
+const noteRejected = await postAs(ama, { title: 'Notify reject' });
+await as(trust, `select set_need_verification($1, 'rejected', 'The amount does not match the invoice.')`, [noteRejected]);
+check('the poster hears why a request was not approved', said(await notesFrom(ama, mark)),
+  ["rejected: Your request wasn't approved | Notify reject: The amount does not match the invoice."]);
+
+check('people read only their own notifications', [
+  (await as(kofi, `select count(*)::int as n from notifications where user_id <> $1`, [kofi]))[0].n,
+  denied(await attempt('anon', `select * from notifications`)),
+], [0, true]);
+check('nobody writes them directly', [
+  denied(await attempt(kofi, `insert into notifications (user_id, kind, title) values ($1, 'gift', 'Free money')`, [kofi])),
+  denied(await attempt(kofi, `update notifications set read_at = now() where user_id = $1`, [kofi])),
+], [true, true]);
+const unread = async who => (await as(who, `select count(*)::int as n from notifications where read_at is null`))[0].n;
+const amaUnread = await unread(ama);
+await as(kofi, `select mark_notifications_read()`);
+check('marking them read clears only your own', [await unread(kofi), await unread(ama)], [0, amaUnread]);
+
 /* ---------- running the newest migrations a second time ---------- */
-for (const file of ['20261215000000_anonymous_gifts.sql', '20261216000000_reports_and_thanks.sql']) {
+for (const file of ['20261215000000_anonymous_gifts.sql', '20261216000000_reports_and_thanks.sql', '20261217000000_notifications_and_safety.sql']) {
   check(`${file} can be run again`, await db.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8')).then(() => 'ok', e => e.message), 'ok');
 }
-check('without losing anything', [(await admin(`select count(*)::int as n from need_reports`))[0].n, (await admin(`select count(*)::int as n from need_updates`))[0].n], [5, 5]);
+check('without losing anything', [(await admin(`select count(*)::int as n from need_reports`))[0].n, (await admin(`select count(*)::int as n from need_updates`))[0].n], [8, 6]);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();

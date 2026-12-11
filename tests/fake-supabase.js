@@ -52,6 +52,7 @@
       { id: 2, need_id: 2, reporter_id: 'reporter-2', reason: 'duplicate', details: null, status: 'open', created_at: new Date(now - 60000).toISOString() },
     ] : [],
     need_updates: [],
+    notifications: [],
   };
   const calls = [];
   window.__db = db;
@@ -62,6 +63,14 @@
   /* Another window signing in or out: window.__emitAuth('SIGNED_IN', { user: {...} }) */
   window.__emitAuth = (event, session) => { window.__session = session; listeners.forEach(fn => fn(event, session)); };
 
+  /* A notification written for this user: window.__emitNote({ id, kind, title, body, need_id }) */
+  window.__emitNote = row => {
+    const full = { user_id: window.__session?.user.id, created_at: new Date().toISOString(), read_at: null, body: null, need_id: null, ...row };
+    db.notifications.unshift(full);
+    channels.filter(c => c.active && c.table === 'notifications' && c.filter === `user_id=eq.${full.user_id}`)
+      .forEach(c => c.callback({ eventType: 'INSERT', new: { ...full }, old: {} }));
+  };
+
   /* Realtime: window.__emitChange('UPDATE', { ...row }) saves the row and tells subscribed pages,
      as if it changed on another device */
   const channels = [];
@@ -70,7 +79,7 @@
     if (eventType === 'DELETE') db.needs.splice(i, 1);
     else if (i >= 0) db.needs[i] = row;
     else db.needs.push(row);
-    channels.filter(c => c.active).forEach(c => c.callback({
+    channels.filter(c => c.active && c.table === 'needs').forEach(c => c.callback({
       eventType, new: eventType === 'DELETE' ? {} : { ...row }, old: { id: row.id } }));
   };
 
@@ -158,6 +167,7 @@
       neq(col, val) { state.filters.push(['neq', col, val]); return builder; },
       in(col, vals) { state.filters.push(['in', col, vals]); return builder; },
       order() { return builder; },
+      limit() { return builder; },
       single() { state.single = true; return builder; },
       maybeSingle() { state.maybe = true; return builder; },
       then(resolve, reject) { return run().then(resolve, reject); },
@@ -170,7 +180,7 @@
     channel(name) {
       const channel = {
         name, active: false, callback: null,
-        on(type, filter, callback) { channel.callback = callback; return channel; },
+        on(type, filter, callback) { channel.callback = callback; channel.table = filter.table; channel.filter = filter.filter; return channel; },
         subscribe() { channel.active = true; calls.push({ key: 'channel subscribe', payload: name }); return channel; },
       };
       channels.push(channel);
@@ -233,6 +243,10 @@
         db.need_details.push({ need_id: need.id, owner_id: need.owner_id, id_type: args.p_id_type, id_number: args.p_id_number,
           id_photo_path: args.p_id_photo_path || old?.id_photo_path, payee_type: args.p_payee_type, payee_name: args.p_payee_name,
           payee_phone: args.p_payee_phone, payee_reference: args.p_payee_reference });
+        return { data: null, error: null };
+      }
+      if (name === 'mark_notifications_read') {
+        db.notifications.forEach(n => { n.read_at ||= new Date().toISOString(); });
         return { data: null, error: null };
       }
       if (name === 'report_need') {

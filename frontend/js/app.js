@@ -150,6 +150,8 @@ const AppState = {
   payouts:       new Map(),     // proof of payment for your requests and the ones you gave to, by request id
   updates:       new Map(),     // thank-you notes on your requests and the ones you gave to: request id -> newest first
   reported:      new Set(),     // ids of requests you have reported
+  notifications: [],            // newest first
+  search:        { text: '', location: '', endingSoon: false, almostFunded: false },  // Discover search and filters
   review:        null,          // Trust Team: every request, rejected ones included (null until loaded)
   reviewFilter:  'pending',
   reviewDrafts:  new Map(),     // Trust Team: unsaved notes, by request id
@@ -173,6 +175,8 @@ const AppState = {
       payouts: new Map(),
       updates: new Map(),
       reported: new Set(),
+      notifications: [],
+      search: { text: '', location: '', endingSoon: false, almostFunded: false },
       review: null,
       reviewFilter: 'pending',
       reviewDrafts: new Map(),

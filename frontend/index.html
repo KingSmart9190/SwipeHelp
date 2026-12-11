@@ -471,6 +471,18 @@
       </div>
     </div>
 
+    <div class="notif-panel" id="notif-panel" role="dialog" aria-labelledby="notif-title" hidden>
+      <div class="notif-head">
+        <h2 id="notif-title">Notifications</h2>
+        <button type="button" class="modal-close" id="notif-close" aria-label="Close notifications">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+      <ul class="notif-list" id="notif-list"></ul>
+    </div>
+
     <div class="modal-overlay" id="modal-new-password" role="dialog" aria-modal="true" aria-labelledby="new-password-title">
       <div class="modal-box">
         <button type="button" class="modal-close" data-close-modal aria-label="Close">
@@ -608,6 +620,11 @@
 
       <div class="nav-right">
         <button class="nav-post-btn" data-nav="page-post">+ Post a need</button>
+        <button type="button" class="notif-bell" data-notif-bell aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" />
+          </svg><span class="notif-count" hidden></span>
+        </button>
         <button type="button" class="nav-avatar" id="desktop-avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
     </nav>
@@ -626,6 +643,11 @@
             <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
           </svg></div>
         <span class="brand-name">SwipeHelp</span>
+        <button type="button" class="notif-bell" data-notif-bell aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" />
+          </svg><span class="notif-count" hidden></span>
+        </button>
         <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
@@ -718,6 +740,26 @@
             <button class="chip" data-filter="contributed" aria-pressed="false">Contributed (0)</button>
           </div>
         </div>
+        <div class="discover-search" role="search">
+          <div class="search-box">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7" /><line x1="16.5" y1="16.5" x2="21" y2="21" />
+            </svg>
+            <input type="search" id="need-search" placeholder="Search requests" aria-label="Search requests" autocomplete="off" />
+          </div>
+          <button type="button" class="search-filters-btn" id="btn-more-filters" aria-expanded="false" aria-controls="more-filters">
+            Filters<span class="filters-on" id="filters-on" hidden></span>
+          </button>
+        </div>
+        <div class="more-filters" id="more-filters" hidden>
+          <label class="more-filter">
+            <span>Location</span>
+            <select id="filter-location"><option value="">Anywhere</option></select>
+          </label>
+          <label class="more-filter more-filter-check"><input type="checkbox" id="filter-ending" /> Ending within 7 days</label>
+          <label class="more-filter more-filter-check"><input type="checkbox" id="filter-almost" /> At least 80% funded</label>
+          <button type="button" class="more-filters-clear" id="btn-clear-filters">Clear all</button>
+        </div>
         <div class="swipe-wrapper" id="swipe-container-wrap">
           <div id="swipe-container"></div>
           <div id="no-cards-state" class="no-cards">
@@ -728,6 +770,8 @@
               data-nav="page-post">Post a need</button>
             <button type="button" class="btn btn-primary" id="btn-retry" hidden
               style="margin-top:16px; width:auto; padding:14px 28px;">Try again</button>
+            <button type="button" class="btn btn-outline" id="btn-clear-search" hidden
+              style="margin-top:16px; width:auto; padding:12px 24px;">Clear search and filters</button>
             <button type="button" class="btn btn-outline" id="btn-show-skipped" hidden
               style="width:auto; padding:12px 24px;">Show skipped requests again</button>
           </div>
@@ -1196,6 +1240,11 @@
             <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
           </svg></div>
         <h2>Review queue <span class="staff-tag">Trust Team</span></h2>
+        <button type="button" class="notif-bell" data-notif-bell aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" />
+          </svg><span class="notif-count" hidden></span>
+        </button>
         <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
@@ -1232,6 +1281,11 @@
             <path d="M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z" fill="white" />
           </svg></div>
         <span class="brand-name" data-activity-title>My Impact</span>
+        <button type="button" class="notif-bell" data-notif-bell aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" /><path d="M13.7 21a2 2 0 0 1-3.4 0" />
+          </svg><span class="notif-count" hidden></span>
+        </button>
         <button type="button" class="avatar" title="Your profile" aria-label="Your profile">KA</button>
       </div>
 
