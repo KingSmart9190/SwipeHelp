@@ -1348,20 +1348,28 @@
       </div>
 
       <div class="scroll-area">
-        <p class="review-intro">Tick each check as you finish it. A request can be verified once all three are ticked.
-          The note is shown to donors on the card. Pending and To pay out are shared by the whole team; the other
-          tabs list only the requests you decided or paid, and only you can change them.</p>
+        <p class="review-intro">Tick the ID, document and payee checks, then verify. Your note is shown to donors on the card.</p>
         <section class="trust-overview" id="trust-overview" aria-labelledby="overview-title" hidden>
-          <h3 class="section-title" id="overview-title">Overview</h3>
-          <div class="overview-grid" id="overview-grid"></div>
+          <h3 class="visually-hidden" id="overview-title">Overview</h3>
+          <dl class="overview-grid" id="overview-grid"></dl>
         </section>
         <div class="review-tabs" id="review-tabs" role="group" aria-label="Show requests">
-          <button type="button" class="review-tab" data-review-filter="pending" aria-pressed="true">Pending <span class="review-count"></span></button>
-          <button type="button" class="review-tab" data-review-filter="payout" aria-pressed="false">To pay out <span class="review-count"></span></button>
-          <button type="button" class="review-tab" data-review-filter="verified" aria-pressed="false">Verified by me <span class="review-count"></span></button>
-          <button type="button" class="review-tab" data-review-filter="rejected" aria-pressed="false">Rejected by me <span class="review-count"></span></button>
-          <button type="button" class="review-tab" data-review-filter="paid" aria-pressed="false">Paid by me <span class="review-count"></span></button>
-          <button type="button" class="review-tab" data-review-filter="reported" aria-pressed="false">Reported <span class="review-count"></span></button>
+          <div class="review-tab-group" role="group" aria-labelledby="tabs-team">
+            <span class="review-tab-label" id="tabs-team">Team queue</span>
+            <div class="review-tab-row">
+              <button type="button" class="review-tab" data-review-filter="pending" aria-pressed="true">Pending <span class="review-count"></span></button>
+              <button type="button" class="review-tab" data-review-filter="payout" aria-pressed="false">To pay out <span class="review-count"></span></button>
+              <button type="button" class="review-tab" data-review-filter="reported" aria-pressed="false">Reported <span class="review-count"></span></button>
+            </div>
+          </div>
+          <div class="review-tab-group" role="group" aria-labelledby="tabs-mine">
+            <span class="review-tab-label" id="tabs-mine">Your decisions</span>
+            <div class="review-tab-row">
+              <button type="button" class="review-tab" data-review-filter="verified" aria-pressed="false">Verified <span class="review-count"></span></button>
+              <button type="button" class="review-tab" data-review-filter="rejected" aria-pressed="false">Rejected <span class="review-count"></span></button>
+              <button type="button" class="review-tab" data-review-filter="paid" aria-pressed="false">Paid out <span class="review-count"></span></button>
+            </div>
+          </div>
         </div>
         <div class="review-live" id="review-live" role="status" hidden>
           <span>Requests have changed since this list was drawn.</span>
