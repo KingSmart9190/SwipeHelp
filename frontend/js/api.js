@@ -20,9 +20,13 @@ const Backend = (() => {
 
   const NEED_COLUMNS = 'id, owner_id, requester_name, title, category, story, story_more, location, goal, '
     + 'amount_raised, donor_count, deadline, payout_to, proof_path, proof_name, proof_type, '
-    + 'verification_status, verified_by, verification_note, identity_checked, document_checked, payee_checked, created_at, paid_out_at';
+    + 'verification_status, verified_by, verification_note, identity_checked, document_checked, payee_checked, created_at, paid_out_at, held_at';
   const DETAIL_COLUMNS = 'id_type, id_number, id_photo_path, payee_type, payee_name, payee_phone, payee_reference';
   const PAYOUT_COLUMNS = 'need_id, reviewer_id, amount, paid_to, reference, receipt_path, receipt_name, paid_at';
+  const UPDATE_COLUMNS = 'id, need_id, message, photo_path, photo_name, created_at';
+  /* need_reports has two links to profiles (reporter and resolver), so the embed names one */
+  const REPORT_COLUMNS = 'id, reason, details, status, created_at, reporter:profiles!need_reports_reporter_id_fkey(full_name)';
+  const PHOTO_LIMIT = 5 * 1048576;
 
   /* ---------- errors ---------- */
 
@@ -103,6 +107,7 @@ const Backend = (() => {
       checks:        { identity: !!row.identity_checked, document: !!row.document_checked, payee: !!row.payee_checked },
       payoutTo:      row.payout_to,
       paidOutAt:     row.paid_out_at ? Date.parse(row.paid_out_at) : null,
+      heldAt:        row.held_at ? Date.parse(row.held_at) : null,
       deadline:      formatDeadline(row.deadline),
       recentDonors:  donations.map(d => ({ name: d.donor_name, amount: Number(d.amount), at: Date.parse(d.created_at) })),
     };
@@ -138,6 +143,25 @@ const Backend = (() => {
       needId: row.need_id, reviewerId: row.reviewer_id, amount: Number(row.amount), paidTo: row.paid_to,
       reference: row.reference, receiptPath: row.receipt_path, receiptName: row.receipt_name, paidAt: Date.parse(row.paid_at),
     };
+  }
+
+  /* A poster's thank-you note after a payout */
+  function updateFromRow(row) {
+    return { id: row.id, needId: row.need_id, message: row.message, photoPath: row.photo_path || null,
+      photoName: row.photo_name || null, at: Date.parse(row.created_at) };
+  }
+
+  function reportFromRow(row) {
+    return { id: row.id, reason: row.reason, details: row.details || '', status: row.status,
+      reporterName: one(row.reporter)?.full_name || 'A user', at: Date.parse(row.created_at) };
+  }
+
+  /* Thank-you photos: images only, and smaller than other uploads */
+  function photoProblem(file) {
+    if (!file) return '';
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) return 'Choose a JPG, PNG or WebP photo.';
+    if (file.size > PHOTO_LIMIT) return 'That photo is too large. The limit is 5 MB.';
+    return '';
   }
 
   /* An embedded row comes back as an object or a one-item list */
@@ -183,6 +207,16 @@ const Backend = (() => {
         receiptName: file.name, receiptUrl: URL.createObjectURL(file), paidAt: Date.now() };
     },
     async receiptDownloadUrl() { return null; },
+    /* The page keeps reports and their outcome on the request itself */
+    async reportNeed() { return null; },
+    async resolveReports() {},
+    async postNeedUpdate(need, { message, file }) {
+      const problem = photoProblem(file);
+      if (problem) throw new Error(problem);
+      return { id: Date.now(), needId: need.id, message, photoPath: null, photoName: file?.name || null,
+        photoUrl: file ? URL.createObjectURL(file) : null, at: Date.now() };
+    },
+    async updatePhotoUrl() { return null; },
     /* The page applies the changes to the request itself */
     async resubmitNeed() { return null; },
     async postNeed({ title, category, goal, story, deadline, file, details }, user) {
@@ -299,7 +333,7 @@ const Backend = (() => {
     /* The signed-in user's own lists and history */
     async loadMyState() {
       const { data: { session } } = await client.auth.getSession();
-      const [saved, skipped, gifts, copies, mine, payouts, resubmits] = await Promise.all([
+      const [saved, skipped, gifts, copies, mine, payouts, resubmits, reports, updates] = await Promise.all([
         client.from('saved_needs').select('need_id').order('created_at', { ascending: true }),
         client.from('skipped_needs').select('need_id'),
         client.from('contributions').select('need_id, amount, created_at, need:needs(title, requester_name)').order('created_at', { ascending: false }),
@@ -310,8 +344,12 @@ const Backend = (() => {
         /* Payouts on your own requests and the ones you gave to */
         client.from('payouts').select(PAYOUT_COLUMNS),
         client.from('need_resubmissions').select('need_id'),
+        /* The requests you reported (people see only their own reports) */
+        client.from('need_reports').select('need_id'),
+        /* Thank-you notes on your own requests and the ones you gave to */
+        client.from('need_updates').select(UPDATE_COLUMNS).order('created_at', { ascending: false }),
       ]);
-      for (const result of [saved, skipped, gifts, copies, mine, payouts, resubmits]) failWith(result.error, 'Could not load your activity. Please try again.');
+      for (const result of [saved, skipped, gifts, copies, mine, payouts, resubmits, reports, updates]) failWith(result.error, 'Could not load your activity. Please try again.');
       return {
         saved:         saved.data.map(r => r.need_id),
         skipped:       skipped.data.map(r => r.need_id),
@@ -322,6 +360,8 @@ const Backend = (() => {
           resubmits: resubmits.data.filter(r => r.need_id === row.id).length,
         })),
         payouts:       payouts.data.map(payoutFromRow),
+        reported:      reports.data.map(r => r.need_id),
+        updates:       updates.data.map(updateFromRow),
         activity:      gifts.data.map(c => ({
           type:   'donation',
           needId: c.need_id,
@@ -414,9 +454,10 @@ const Backend = (() => {
     /* A request's totals as they are now: others may have given since the page loaded */
     async needTotals(needId) {
       const { data, error } = await client
-        .from('needs').select('amount_raised, donor_count, paid_out_at').eq('id', needId).maybeSingle();
+        .from('needs').select('amount_raised, donor_count, paid_out_at, held_at').eq('id', needId).maybeSingle();
       if (error || !data) return null;
-      return { amount: Number(data.amount_raised), donors: data.donor_count, paidOutAt: data.paid_out_at ? Date.parse(data.paid_out_at) : null };
+      return { amount: Number(data.amount_raised), donors: data.donor_count, paidOutAt: data.paid_out_at ? Date.parse(data.paid_out_at) : null,
+        heldAt: data.held_at ? Date.parse(data.held_at) : null };
     },
 
     /* Uploads go to the private proofs bucket in the user's own folder. The request and its ID and
@@ -477,6 +518,39 @@ const Backend = (() => {
       if (!isDuplicate(error)) failWith(error, 'Could not send your request. Please try again.');
     },
 
+    /* Returns true when this report paused the request (three people have reported it) */
+    async reportNeed(needId, reason, details) {
+      const { data, error } = await client.rpc('report_need', { p_need_id: needId, p_reason: reason, p_details: details || null });
+      failWith(error, 'Could not send your report. Please try again.');
+      return !!data;
+    },
+
+    /* A thank-you after the payout, with an optional photo in updates/<request id>/. If posting
+       fails, the photo is removed. */
+    async postNeedUpdate(need, { message, file }) {
+      const problem = photoProblem(file);
+      if (problem) throw new Error(problem);
+      const uploaded = [];
+      try {
+        const path = file ? await uploadFile('updates', need.id, file, 'thanks', 'Could not upload the photo. Try a JPG or PNG.', uploaded) : null;
+        const { data, error } = await client.rpc('post_need_update', {
+          p_need_id: need.id, p_message: message, p_photo_path: path, p_photo_name: file ? file.name.slice(0, 200) : null,
+        });
+        failWith(error, 'Could not post your update. Please try again.');
+        return updateFromRow(data);
+      } catch (err) {
+        if (uploaded.length) await client.storage.from('updates').remove(uploaded);
+        throw err;
+      }
+    },
+
+    /* A link to show a thank-you photo on the page, for an hour */
+    async updatePhotoUrl(path) {
+      const { data, error } = await client.storage.from('updates').createSignedUrl(path, 3600);
+      failWith(error, 'Could not load the photo.');
+      return data.signedUrl;
+    },
+
     /* ---------- Trust Team ---------- */
 
     /* Every request, rejected ones included, with the poster's full name (RLS allows this only
@@ -486,7 +560,7 @@ const Backend = (() => {
         .from('needs')
         .select(`${NEED_COLUMNS}, owner:profiles!needs_owner_id_fkey(full_name), review:need_reviews(reviewer_id, decided_at), `
           + `details:need_details(${DETAIL_COLUMNS}), payout:payouts(${PAYOUT_COLUMNS}), `
-          + 'resubmissions:need_resubmissions(rejection_reason, reply, created_at)')
+          + `resubmissions:need_resubmissions(rejection_reason, reply, created_at), reports:need_reports(${REPORT_COLUMNS})`)
         .order('created_at', { ascending: true });
       failWith(error, 'Could not load requests for review. Please try again.');
       return data.map(row => {
@@ -496,6 +570,7 @@ const Backend = (() => {
         return {
           ...toNeed(row), ownerName: row.owner?.full_name || null, reviewerId: one(row.review)?.reviewer_id || null,
           details: detailsFromRow(one(row.details)), payout: payoutFromRow(one(row.payout)), resubmissions,
+          reports: (row.reports || []).map(reportFromRow).sort((a, b) => a.at - b.at),
         };
       });
     },
@@ -506,6 +581,12 @@ const Backend = (() => {
         { p_need_id: needId, p_identity: identity, p_document: document, p_payee: payee });
       failWith(error, 'Could not save that check. Please try again.');
       return data;
+    },
+
+    /* outcome: 'dismissed' (the request is fine) or 'upheld' (remove it, telling its poster why) */
+    async resolveReports(needId, outcome, note) {
+      const { error } = await client.rpc('resolve_reports', { p_need_id: needId, p_outcome: outcome, p_note: note || null });
+      failWith(error, 'Could not save that. Please try again.');
     },
 
     async setNeedStatus(needId, status, note) {

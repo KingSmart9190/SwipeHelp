@@ -236,6 +236,8 @@ async function loadAppData() {
       activityLog: mine.activity,
       myRequests:  mine.myRequests,
       payouts:     new Map(mine.payouts.map(p => [p.needId, p])),
+      updates:     groupUpdates(mine.updates),
+      reported:    new Set(mine.reported),
       viewPassed:  new Set(),
       lastAction:  null,
     });
@@ -389,6 +391,7 @@ function remainingFor(need) {
 function contributeBlockedReason(need) {
   if (!need) return 'This request is no longer available.';
   if (need.paidOutAt) return 'This request has been paid out, so it can no longer take contributions.';
+  if (need.heldAt) return 'This request is paused while the Trust Team looks into reports about it.';
   if (isNeedExpired(need.deadline)) return 'This request has expired, so it can no longer take contributions.';
   if (remainingFor(need) <= 0) return 'This request is already fully funded.';
   return '';
@@ -494,7 +497,7 @@ function updateActionButtons(need) {
   const blocked    = contributeBlockedReason(need);
   const contribute = document.getElementById('btn-contribute');
   contribute.textContent = !blocked ? 'Contribute'
-    : need.paidOutAt ? 'Paid out' : isNeedExpired(need.deadline) ? 'Expired' : 'Fully funded';
+    : need.paidOutAt ? 'Paid out' : need.heldAt ? 'Paused' : isNeedExpired(need.deadline) ? 'Expired' : 'Fully funded';
   contribute.setAttribute('aria-disabled', blocked ? 'true' : 'false');
   contribute.classList.toggle('is-blocked', !!blocked);
 
@@ -671,6 +674,21 @@ function buildNeedCard(need) {
     ? '<span class="verif-pill verif-pill-expired">⏰ Expired</span>'
     : '';
 
+  const heldBadge = need.heldAt && !need.paidOutAt
+    ? '<span class="verif-pill verif-pill-held">⏸ Paused for review</span>'
+    : '';
+
+  /* Anyone signed in can report a request, except its poster */
+  const reported = AppState.reported.has(need.id);
+  const reportBtn = AppState.user && !AppState.user.isTrustTeam && !(need.ownerId && need.ownerId === AppState.user.id)
+    ? `<button type="button" class="card-report${reported ? ' is-reported' : ''}" data-action="report" data-no-swipe
+        aria-disabled="${reported}" aria-label="${reported ? 'You reported this request' : 'Report this request'}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path d="M4 22V4" /><path d="M4 4h12l-2 4 2 4H4" />
+        </svg>${reported ? 'Reported' : 'Report'}
+      </button>`
+    : '';
+
   const sharedBadge = need.id === AppState.sharedNeedId
     ? '<span class="verif-pill verif-pill-shared">🔗 Shared with you</span>'
     : '';
@@ -734,6 +752,7 @@ function buildNeedCard(need) {
         <span class="badge ${bc}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
         ${verifBadge}
         ${expiredBadge}
+        ${heldBadge}
         ${givenBadge}
         ${sharedBadge}
         <button type="button" class="card-share" data-action="share" data-no-swipe aria-label="Share this request">
@@ -742,6 +761,7 @@ function buildNeedCard(need) {
             <line x1="8.6" y1="13.5" x2="15.4" y2="17.5" /><line x1="15.4" y1="6.5" x2="8.6" y2="10.5" />
           </svg>Share
         </button>
+        ${reportBtn}
       </div>
       ${buildCheckChips(need)}
       <div class="verif-explainer ${need.verified ? '' : 'is-pending'}">
@@ -765,6 +785,15 @@ function buildNeedCard(need) {
   div.querySelector('[data-action="share"]').addEventListener('click', (e) => {
     e.stopPropagation();
     shareNeed(need);
+  });
+
+  div.querySelector('[data-action="report"]')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (AppState.reported.has(need.id)) {
+      showToast('You have reported this request. The Trust Team will look into it.');
+      return;
+    }
+    openReportModal(need);
   });
 
   div.querySelector('[data-action="download-own"]')?.addEventListener('click', async (e) => {
@@ -972,7 +1001,8 @@ async function refreshPayTotals(need) {
     return false;
   }
   if (!fresh) return false;
-  const changed = fresh.amount !== need.amount || fresh.donors !== need.donors || fresh.paidOutAt !== (need.paidOutAt ?? null);
+  const changed = fresh.amount !== need.amount || fresh.donors !== need.donors || fresh.paidOutAt !== (need.paidOutAt ?? null)
+    || fresh.heldAt !== (need.heldAt ?? null);
   if (!changed) return false;
   Object.assign(need, fresh);
   if (AppState.currentPage === 'page-pay' && currentPayNeed === need && !paymentInProgress) renderPayTotals(need);
@@ -1227,7 +1257,7 @@ function mergeNeed(target, fresh) {
   for (const [k, v] of Object.entries(fresh)) if (!LOCAL_ONLY.has(k)) target[k] = v;
 }
 /* What people can see of a request: if this is unchanged, there's nothing to redraw */
-const liveSig = n => JSON.stringify([n.status, n.amount, n.donors, n.goal, n.checks, n.paidOutAt ?? null, n.title, n.story,
+const liveSig = n => JSON.stringify([n.status, n.amount, n.donors, n.goal, n.checks, n.paidOutAt ?? null, n.heldAt ?? null, n.title, n.story,
   n.storyMore ?? null, n.location, n.deadline, n.verifiedHow ?? null, n.proofFileName ?? null]);
 
 /* Merge one change into a list. Returns true if anything visible changed. */
@@ -1257,8 +1287,9 @@ function applyLiveChange(change) {
 
   if (AppState.review) {
     const item = AppState.review.find(n => n.id === change.id);
-    if (change.type !== 'DELETE' && (!item || (reviewStatus(item) === 'rejected' && change.need.status === 'pending'))) {
-      /* A new or resubmitted request: fetch it with its poster, details and history */
+    if (change.type !== 'DELETE' && (!item || (reviewStatus(item) === 'rejected' && change.need.status === 'pending')
+      || (!!change.need.heldAt && !item.heldAt))) {
+      /* A new, resubmitted or newly paused request: fetch it with its poster, details, history and reports */
       scheduleReviewReload();
     } else if (item && change.need && change.need.status !== reviewStatus(item)) {
       /* Decided or sent back by someone else (our own decisions are applied before this arrives) */
@@ -1297,7 +1328,7 @@ function redrawAfterLiveChange(id) {
       break;
     case 'page-activity':
       /* Not while a resubmit form is open: it would lose what was typed */
-      if (!document.querySelector('#activity-list .resubmit-form')) renderActivity();
+      if (!document.querySelector('#activity-list .resubmit-form, #activity-list .thanks-form')) renderActivity();
       break;
     case 'page-profile':
       renderProfile();
@@ -1731,7 +1762,7 @@ function isPaidOut(need) {
 }
 /* Verified, not yet paid, and either fully funded or past its deadline with money raised */
 function payoutDue(need) {
-  return reviewStatus(need) === 'verified' && !isPaidOut(need) && need.amount > 0
+  return reviewStatus(need) === 'verified' && !isPaidOut(need) && !need.heldAt && need.amount > 0
     && (need.amount >= need.goal || isNeedExpired(need.deadline));
 }
 const shortDate = ms => new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -1769,6 +1800,7 @@ function requestStage(need) {
   const status = reviewStatus(need);
   if (status === 'rejected') return ['rejected', 'Not approved'];
   if (isPaidOut(need)) return ['paid', 'Paid out'];
+  if (need.heldAt) return ['held', 'Paused'];
   if (need.amount >= need.goal) return ['funded', 'Fully funded'];
   if (isNeedExpired(need.deadline)) return ['expired', 'Expired'];
   return status === 'verified' ? ['verified', 'Verified'] : ['pending', 'Pending review'];
@@ -1778,7 +1810,8 @@ const STAGE_TEXT = {
   pending:  'The Trust Team is checking your request. Donors can already see it, marked “Verification pending”.',
   verified: 'Donors see your request with the Verified badge.',
   funded:   'Your goal has been reached. The Trust Team will now pay whoever should be paid, and the receipt will appear here.',
-  paid:     'The money went straight to whoever should be paid. The people who gave can see the receipt too.',
+  paid:     'The money went straight to whoever should be paid. The people who gave can see the receipt too. Let them know how it went with a thank-you.',
+  held:     "Some people reported this request, so new gifts are paused while the Trust Team checks it. If all is well, it reopens. You'll see the outcome here.",
   expired:  'The deadline has passed, so donors can no longer give to this request.',
   rejected: 'Donors can no longer see this request. Fix what the Trust Team asked for and send it back for review.',
 };
@@ -1814,6 +1847,7 @@ function buildRequestTracker(need) {
       ${stage === 'paid' ? buildPayoutSummary(payoutOf(need)) : ''}
       <p class="request-stage">${stageText}</p>
       ${note}
+      ${stage === 'paid' ? buildThanksSection(need) : ''}
       ${['pending', 'verified'].includes(stage) ? `
         <button type="button" class="btn btn-outline request-fix" data-share="${need.id}">Share your request</button>` : ''}
       ${stage === 'rejected' && canResubmit ? `
@@ -1984,7 +2018,130 @@ function wireRequestTrackers(container) {
       });
     });
   });
+  container.querySelectorAll('[data-thanks]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const need = myRequests().find(n => n.id === Number(btn.dataset.thanks));
+      if (!need) return;
+      const slot = btn.nextElementSibling;
+      const form = buildThanksForm(need);
+      slot.replaceChildren(form);
+      btn.hidden = true;
+      btn.setAttribute('aria-expanded', 'true');
+      form.message.focus();
+      form.querySelector('[data-thanks-cancel]').addEventListener('click', () => {
+        slot.replaceChildren();
+        btn.hidden = false;
+        btn.setAttribute('aria-expanded', 'false');
+        btn.focus();
+      });
+    });
+  });
   wireReceiptButtons(container);
+  resolveUpdatePhotos(container);
+}
+
+/* ---------- thank-you notes ---------- */
+const MAX_UPDATES = 5;
+
+/* [update, ...] newest first -> Map of request id -> its updates */
+function groupUpdates(list) {
+  const byNeed = new Map();
+  list.forEach(u => byNeed.set(u.needId, [...(byNeed.get(u.needId) || []), u]));
+  return byNeed;
+}
+
+function updatesFor(needId) {
+  return AppState.updates.get(needId) || [];
+}
+
+function buildUpdatesList(needId, heading) {
+  const list = updatesFor(needId);
+  if (!list.length) return '';
+  const photo = u => u.photoUrl
+    ? `<img class="thanks-photo" src="${u.photoUrl}" alt="Photo shared with this update" />`
+    : u.photoPath ? `<img class="thanks-photo" data-photo-path="${escapeHtml(u.photoPath)}" alt="Photo shared with this update" />` : '';
+  return `
+    <div class="thanks-list">
+      <h4 class="thanks-heading">${heading}</h4>
+      ${list.map(u => `
+        <div class="thanks-note">
+          <p class="thanks-meta">${shortDate(u.at)}</p>
+          <p class="thanks-message">${escapeHtml(u.message)}</p>
+          ${photo(u)}
+        </div>`).join('')}
+    </div>`;
+}
+
+function buildThanksSection(need) {
+  const count = updatesFor(need.id).length;
+  const more = count < MAX_UPDATES
+    ? `<button type="button" class="btn btn-outline request-fix" data-thanks="${need.id}" aria-expanded="false">${count ? 'Post another update' : 'Post a thank-you'}</button>
+       <div class="thanks-slot"></div>`
+    : '<p class="request-stage">You have posted the most updates allowed for this request.</p>';
+  return buildUpdatesList(need.id, 'Your updates') + more;
+}
+
+function buildThanksForm(need) {
+  const id = `thanks-${need.id}`;
+  const form = document.createElement('form');
+  form.className = 'thanks-form';
+  form.noValidate = true;
+  form.innerHTML = `
+    <label class="form-label" for="${id}-message">Message to the people who gave</label>
+    <textarea class="form-control" id="${id}-message" name="message" rows="4" maxlength="1000"
+      placeholder="e.g. Thank you! The fees are paid and I'm back in class."></textarea>
+    <label class="form-label" for="${id}-photo">Photo <span class="form-optional">(optional)</span></label>
+    <input class="form-control form-file" type="file" id="${id}-photo" name="photo" accept="image/jpeg,image/png,image/webp" />
+    <p class="form-hint">Only you, the people who gave and the Trust Team can see this.</p>
+    <div class="review-actions">
+      <button type="submit" class="btn btn-primary">Post update</button>
+      <button type="button" class="btn btn-outline" data-thanks-cancel>Cancel</button>
+    </div>`;
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const message = form.message.value.trim();
+    if (!message) {
+      showToast('Write a short message for the people who gave.', 'error');
+      form.message.focus();
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Posting…');
+    let update;
+    try {
+      update = await Backend.postNeedUpdate(need, { message, file: form.photo.files[0] || null }, AppState.user);
+    } catch (err) {
+      setBusy(button, false);
+      showToast(err.message, 'error');
+      return;
+    }
+    AppState.updates.set(need.id, [update, ...updatesFor(need.id)]);
+    showToast('Posted. Everyone who gave can see it now.', 'success');
+    renderActivity();
+    document.querySelector(`#activity-list .request-track[data-id="${need.id}"]`)?.focus();
+  });
+  return form;
+}
+
+/* Thank-you photos are private, so each needs a signed link, which lasts an hour */
+const photoLinks = new Map();
+function resolveUpdatePhotos(container) {
+  container.querySelectorAll('img[data-photo-path]').forEach(async img => {
+    const path = img.dataset.photoPath;
+    let link = photoLinks.get(path);
+    if (!link || link.expires < Date.now()) {
+      link = { url: Backend.updatePhotoUrl(path), expires: Date.now() + 50 * 60000 };
+      photoLinks.set(path, link);
+    }
+    try {
+      const url = await link.url;
+      if (url) img.src = url;
+      else img.remove();
+    } catch {
+      photoLinks.delete(path);
+      img.remove();
+    }
+  });
 }
 
 function renderActivity() {
@@ -2025,13 +2182,13 @@ function renderActivity() {
         <button type="button" class="btn btn-primary" data-activity-post>Post a need</button>
       </div>`;
   const gifts = AppState.activityLog;
-  /* Where the money went, shown once per request under its latest gift */
+  /* Where the money went, and the poster's thank-you, shown once per request under its latest gift */
   const payoutShown = new Set();
   const giftPayout = entry => {
-    const payout = AppState.payouts.get(entry.needId);
-    if (!payout || payoutShown.has(entry.needId)) return '';
+    if (payoutShown.has(entry.needId)) return '';
     payoutShown.add(entry.needId);
-    return buildPayoutSummary(payout);
+    return buildPayoutSummary(AppState.payouts.get(entry.needId))
+      + buildUpdatesList(entry.needId, `Update from ${escapeHtml(entry.name || 'the poster')}`);
   };
   const giftsHtml = gifts.length
     ? gifts.map(entry => `
@@ -2142,6 +2299,7 @@ const REVIEW_EMPTY = {
   verified: "You haven't verified any requests yet.",
   rejected: "You haven't rejected any requests.",
   paid:     "You haven't recorded any payouts yet.",
+  reported: 'No open reports.',
 };
 
 /* Pending and To pay out are shared queues. The other tabs show only the requests this reviewer
@@ -2150,6 +2308,7 @@ function inReviewTab(need, tab) {
   const status = reviewStatus(need);
   if (tab === 'pending') return status === 'pending';
   if (tab === 'payout') return payoutDue(need);
+  if (tab === 'reported') return openReports(need).length > 0 && need.ownerId !== AppState.user?.id;
   if (tab === 'paid') return !!need.payout && need.payout.reviewerId === AppState.user?.id;
   return status === tab && !!need.reviewerId && need.reviewerId === AppState.user?.id;
 }
@@ -2248,7 +2407,7 @@ function drawReviewList() {
     list.innerHTML = `<p class="review-empty">${REVIEW_EMPTY[filter]}</p>`;
     return;
   }
-  shown.forEach(n => list.appendChild(filter === 'payout' ? buildPayoutItem(n) : buildReviewItem(n)));
+  shown.forEach(n => list.appendChild(filter === 'payout' ? buildPayoutItem(n) : filter === 'reported' ? buildReportItem(n) : buildReviewItem(n)));
 }
 
 /* Redraw after a change, keeping keyboard focus where the reviewer was. If the request moved to
@@ -2460,6 +2619,150 @@ function buildPayoutItem(need) {
   return el;
 }
 
+/* ---------- reports ---------- */
+const REPORT_REASONS = {
+  scam:      'Looks like a scam',
+  duplicate: 'Posted more than once',
+  offensive: 'Offensive or inappropriate',
+  other:     'Something else',
+};
+const REPORTS_TO_PAUSE = 3;
+
+function openReports(need) {
+  return (need.reports || []).filter(r => r.status === 'open');
+}
+
+function buildReportItem(need) {
+  const id   = `report-${need.id}`;
+  const open = openReports(need);
+  const paid = isPaidOut(need);
+  const who  = need.ownerName && need.ownerName !== need.name ? `${need.ownerName} (shown as ${need.name})` : need.name;
+
+  const el = document.createElement('article');
+  el.className = 'review-item is-reported';
+  el.dataset.id = need.id;
+  el.tabIndex = -1;
+  el.setAttribute('aria-labelledby', `${id}-title`);
+  el.innerHTML = `
+    <div class="review-head">
+      <span class="badge ${categoryBadgeClass(need.category)}"><span aria-hidden="true">${categoryIcon(need.category)}</span> ${escapeHtml(need.category)}</span>
+      <span class="review-status status-reported">${open.length} ${open.length === 1 ? 'report' : 'reports'}${need.heldAt ? ' · Paused' : ''}</span>
+    </div>
+    <h3 id="${id}-title">${escapeHtml(need.title)}</h3>
+    <p class="meta">${escapeHtml(who)} · ${escapeHtml(need.location)} · ${paid ? 'Paid out' : REVIEW_STATUS_LABELS[reviewStatus(need)]}</p>
+    <p class="review-facts">Goal ${formatGHS(need.goal)} · ${formatGHS(need.amount)} raised</p>
+    <details class="review-story">
+      <summary>Read the story</summary>
+      <p>${escapeHtml(need.story)}</p>
+      ${need.storyMore ? `<p>${escapeHtml(need.storyMore)}</p>` : ''}
+    </details>
+    <ul class="report-list" aria-label="Reports">
+      ${open.map(r => `
+        <li>
+          <strong>${escapeHtml(REPORT_REASONS[r.reason] || r.reason)}</strong>${r.details ? `: “${escapeHtml(r.details)}”` : ''}
+          <span class="report-by">${escapeHtml(r.reporterName)} · ${timeAgo(r.at)}</span>
+        </li>`).join('')}
+    </ul>
+    ${paid ? '' : `
+    <label class="review-note-label" for="${id}-note">Note to the poster <span>(required to remove)</span></label>
+    <textarea id="${id}-note" class="review-note" rows="2" maxlength="500" placeholder="e.g. The invoice had been edited."></textarea>`}
+    <div class="review-actions">
+      <button type="button" class="btn btn-outline" data-report-outcome="dismissed">Dismiss reports</button>
+      ${paid ? '' : '<button type="button" class="btn btn-reject" data-report-outcome="upheld">Remove request</button>'}
+    </div>
+    <p class="review-hint">${paid
+      ? "Paid out, so it can't be removed. Dismissing closes the reports."
+      : 'Dismissing reopens it to gifts. Removing rejects it and shows your note to its poster.'}</p>`;
+
+  el.querySelectorAll('[data-report-outcome]').forEach(btn => btn.addEventListener('click', async () => {
+    const outcome = btn.dataset.reportOutcome;
+    const noteBox = el.querySelector('.review-note');
+    const note = noteBox?.value.trim() || '';
+    if (outcome === 'upheld' && !note) {
+      showToast('Add a note saying why the request is being removed. Its poster will see it.', 'error');
+      noteBox.focus();
+      return;
+    }
+    setBusy(btn, true, 'Saving…');
+    try {
+      await Backend.resolveReports(need.id, outcome, note);
+    } catch (err) {
+      setBusy(btn, false);
+      showToast(err.message, 'error');
+      return;
+    }
+    need.reports = (need.reports || []).map(r => (r.status === 'open' ? { ...r, status: outcome } : r));
+    need.heldAt = null;
+    if (outcome === 'upheld') applyReviewStatus(need, 'rejected', note);
+    syncFeedNeed(need);
+    showToast(outcome === 'upheld' ? 'Removed. Its poster can see your note.' : 'Reports dismissed. The request is open to gifts again.', 'success');
+    redrawReview(need.id);
+  }));
+  return el;
+}
+
+let reportingNeed = null;
+
+function openReportModal(need) {
+  reportingNeed = need;
+  const form = document.getElementById('report-form');
+  form.reset();
+  document.getElementById('report-need-title').textContent = need.title;
+  openModal('modal-report');
+  setTimeout(() => form.querySelector('input[name="reason"]')?.focus(), 150);
+}
+
+/* Demo mode keeps reports on the request, as the database would */
+function recordDemoReport(need, reason, details) {
+  need.reports = [...(need.reports || []),
+    { id: Date.now(), reason, details, status: 'open', reporterName: AppState.user?.name || 'You', at: Date.now() }];
+  return openReports(need).length >= REPORTS_TO_PAUSE && !need.heldAt && !need.paidOutAt;
+}
+
+function initReportForm() {
+  const form = document.getElementById('report-form');
+  if (!form) return;
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const need = reportingNeed;
+    if (!need) return;
+    const reason  = form.reason.value;
+    const details = form.details.value.trim();
+    if (!reason) {
+      showToast('Choose why you are reporting this request.', 'error');
+      form.querySelector('input[name="reason"]').focus();
+      return;
+    }
+    if (reason === 'other' && !details) {
+      showToast('Say what is wrong with this request.', 'error');
+      form.details.focus();
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Sending…');
+    let paused;
+    try {
+      paused = await Backend.reportNeed(need.id, reason, details);
+    } catch (err) {
+      showToast(err.message, 'error');
+      return;
+    } finally {
+      setBusy(button, false);
+    }
+    if (Backend.mode === 'demo') paused = recordDemoReport(need, reason, details);
+    AppState.reported.add(need.id);
+    if (paused) need.heldAt = Date.now();
+    reportingNeed = null;
+    closeModals(false);
+    showToast(paused
+      ? 'Thanks for reporting. This request is now paused while the Trust Team checks it.'
+      : 'Thanks for reporting. The Trust Team will look into it.', 'success');
+    redrawAfterLiveChange(need.id);
+    /* Back to where they were: the card's report button, now showing Reported */
+    (document.querySelector(`.need-card[data-id="${need.id}"] [data-action="report"]`) || document.getElementById('btn-pass'))?.focus();
+  });
+}
+
 function applyReviewStatus(need, status, note) {
   need.status      = status;
   need.verified    = status === 'verified';
@@ -2476,7 +2779,7 @@ function syncFeedNeed(need) {
   } else if (i >= 0) {
     Object.assign(AppState.needs[i], {
       status: need.status, verified: need.verified, verifiedBy: need.verifiedBy,
-      verifiedHow: need.verifiedHow, checks: { ...need.checks },
+      verifiedHow: need.verifiedHow, checks: { ...need.checks }, heldAt: need.heldAt ?? null,
     });
   } else {
     AppState.needs.push(Backend.mode === 'demo' ? need : { ...need });
@@ -2614,6 +2917,54 @@ async function renderLandingStats() {
 }
 
 /* ============================================================
+   INSTALLING THE APP
+   Chrome and Edge offer an install prompt, shown from the profile page. iPhones and iPads
+   have none, so there it says how to add SwipeHelp from the Share menu.
+   ============================================================ */
+let installPrompt = null;
+
+function isInstalledApp() {
+  return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+
+function updateInstallOffer() {
+  const section = document.getElementById('profile-install');
+  if (!section) return;
+  const apple = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  section.hidden = isInstalledApp() || (!installPrompt && !apple);
+  document.getElementById('btn-install').hidden = !installPrompt;
+  document.getElementById('install-text').textContent = installPrompt
+    ? 'Add SwipeHelp to your home screen. It opens full screen, like any other app.'
+    : 'Add SwipeHelp to your home screen: tap the Share button, then “Add to Home Screen”.';
+}
+
+function initInstall() {
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault();
+    installPrompt = e;
+    updateInstallOffer();
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    updateInstallOffer();
+    showToast('SwipeHelp is installed. Open it from your home screen.', 'success');
+  });
+  document.getElementById('btn-install')?.addEventListener('click', async () => {
+    if (!installPrompt) return;
+    const prompt = installPrompt;
+    installPrompt = null;
+    await prompt.prompt();
+    await prompt.userChoice.catch(() => null);
+    updateInstallOffer();
+  });
+  updateInstallOffer();
+  /* Only on a real web address: browsers don't run service workers for files opened from disk */
+  if ('serviceWorker' in navigator && /^https?:$/.test(window.location.protocol)) {
+    navigator.serviceWorker.register('sw.js').catch(err => console.warn('SwipeHelp: offline support is unavailable.', err));
+  }
+}
+
+/* ============================================================
    BOOT
    ============================================================ */
 document.addEventListener('DOMContentLoaded', () => {
@@ -2659,6 +3010,8 @@ document.addEventListener('DOMContentLoaded', () => {
   initModals();
   initPasswordReset();
   initProfileEdit();
+  initReportForm();
+  initInstall();
 
   /* Category chip filters (mobile chips + desktop sidebar filters) */
   initChipFilters();

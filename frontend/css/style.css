@@ -5043,3 +5043,150 @@ button.modal-link {
     animation-duration: 2.4s;
   }
 }
+
+/* ── Reporting a request ────────────────────────────── */
+.card-report {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.card-report:hover {
+  border-color: #b91c1c;
+  color: #b91c1c;
+}
+
+.card-report.is-reported {
+  border-style: dashed;
+  color: var(--color-text-secondary);
+  cursor: default;
+}
+
+.verif-pill.verif-pill-held {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.report-reasons {
+  border: none;
+  padding: 0;
+  margin: 0 0 16px;
+  display: grid;
+  gap: 8px;
+}
+
+.report-reason {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border: 1.5px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.report-reason:has(input:checked) {
+  border-color: var(--color-primary);
+  background: var(--color-primary-light);
+}
+
+.report-reason input {
+  accent-color: var(--color-primary);
+  width: 18px;
+  height: 18px;
+}
+
+.review-item.is-reported {
+  border-left-color: #b91c1c;
+}
+
+.review-status.status-reported { background: #fee2e2; color: #991b1b; }
+.review-status.status-held     { background: #fef3c7; color: #92400e; }
+.request-track.is-held { border-left-color: var(--color-warning); }
+
+.report-list {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.report-list li {
+  padding: 10px 12px;
+  background: #fef2f2;
+  border-radius: var(--radius-md);
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.report-by {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+
+/* ── Thank-you notes ────────────────────────────────── */
+.thanks-list {
+  margin-top: 14px;
+  display: grid;
+  gap: 10px;
+}
+
+.thanks-heading {
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: var(--color-primary-dark);
+}
+
+.thanks-note {
+  padding: 12px 14px;
+  background: var(--color-primary-light);
+  border-radius: var(--radius-md);
+}
+
+.thanks-meta {
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  margin-bottom: 4px;
+}
+
+.thanks-message {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.thanks-photo {
+  display: block;
+  margin-top: 10px;
+  max-width: 100%;
+  max-height: 320px;
+  border-radius: var(--radius-md);
+  object-fit: cover;
+}
+
+.thanks-photo:not([src]) {
+  min-height: 120px;
+  width: 100%;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.thanks-form {
+  margin-top: 12px;
+  display: grid;
+  gap: 6px;
+}

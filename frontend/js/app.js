@@ -148,6 +148,8 @@ const AppState = {
   activityLog:   [],
   myRequests:    [],            // the user's own requests from the database, rejected ones included
   payouts:       new Map(),     // proof of payment for your requests and the ones you gave to, by request id
+  updates:       new Map(),     // thank-you notes on your requests and the ones you gave to: request id -> newest first
+  reported:      new Set(),     // ids of requests you have reported
   review:        null,          // Trust Team: every request, rejected ones included (null until loaded)
   reviewFilter:  'pending',
   reviewDrafts:  new Map(),     // Trust Team: unsaved notes, by request id
@@ -169,6 +171,8 @@ const AppState = {
       activityLog: [],
       myRequests: [],
       payouts: new Map(),
+      updates: new Map(),
+      reported: new Set(),
       review: null,
       reviewFilter: 'pending',
       reviewDrafts: new Map(),

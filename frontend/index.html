@@ -12,6 +12,22 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
     rel="stylesheet" />
   <link rel="stylesheet" href="css/style.css" />
+  <!-- Installable app -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="SwipeHelp" />
+  <!-- The preview shown when a link is shared on WhatsApp, Facebook, X and the like -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="SwipeHelp" />
+  <meta property="og:title" content="SwipeHelp — Discover real needs. Change a life with a swipe." />
+  <meta property="og:description" content="Verified requests for school fees, medical bills and rent, paid directly to institutions." />
+  <meta property="og:url" content="https://swipehelp.netlify.app/" />
+  <meta property="og:image" content="https://swipehelp.netlify.app/icons/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="SwipeHelp: Discover real needs. Change a life with a swipe." />
+  <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon"
     href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231a6b4a'/><path d='M16 23s-8-5.5-8-10a5 5 0 0 1 8-4 5 5 0 0 1 8 4c0 4.5-8 10-8 10z' fill='white'/></svg>" />
 </head>
@@ -423,6 +439,35 @@
           <button type="submit" class="btn btn-primary">Send reset link</button>
         </form>
         <p class="modal-switch">Remembered it? <button type="button" class="modal-link" data-open-modal="modal-login">Back to log in</button></p>
+      </div>
+    </div>
+
+    <div class="modal-overlay" id="modal-report" role="dialog" aria-modal="true" aria-labelledby="report-title">
+      <div class="modal-box">
+        <button type="button" class="modal-close" data-close-modal aria-label="Close">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+        <h2 class="modal-title" id="report-title">Report this request</h2>
+        <p class="modal-sub"><strong id="report-need-title"></strong><br />The Trust Team reads every report. The poster
+          won't see who reported it. When three people report a request, gifts to it are paused until it's checked.</p>
+        <form id="report-form" novalidate>
+          <fieldset class="report-reasons">
+            <legend class="form-label">What's wrong?</legend>
+            <label class="report-reason"><input type="radio" name="reason" value="scam" /> Looks like a scam</label>
+            <label class="report-reason"><input type="radio" name="reason" value="duplicate" /> Posted more than once</label>
+            <label class="report-reason"><input type="radio" name="reason" value="offensive" /> Offensive or inappropriate</label>
+            <label class="report-reason"><input type="radio" name="reason" value="other" /> Something else</label>
+          </fieldset>
+          <div class="form-group">
+            <label class="form-label" for="report-details">Details <span class="form-optional">(needed for "Something else")</span></label>
+            <textarea class="form-control" id="report-details" name="details" rows="3" maxlength="500"
+              placeholder="What did you notice?"></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary">Send report</button>
+        </form>
       </div>
     </div>
 
@@ -1130,6 +1175,14 @@
             <button type="button" class="btn btn-logout" id="btn-logout">Log out</button>
           </div>
         </section>
+
+        <section class="profile-section" id="profile-install" aria-labelledby="profile-install-title" hidden>
+          <h3 class="section-title" id="profile-install-title">Get the app</h3>
+          <div class="profile-account">
+            <p id="install-text">Add SwipeHelp to your home screen. It opens full screen, like any other app.</p>
+            <button type="button" class="btn btn-outline" id="btn-install" hidden>Install SwipeHelp</button>
+          </div>
+        </section>
       </div>
     </div><!-- /page-profile -->
 
@@ -1160,6 +1213,7 @@
           <button type="button" class="review-tab" data-review-filter="verified" aria-pressed="false">Verified by me <span class="review-count"></span></button>
           <button type="button" class="review-tab" data-review-filter="rejected" aria-pressed="false">Rejected by me <span class="review-count"></span></button>
           <button type="button" class="review-tab" data-review-filter="paid" aria-pressed="false">Paid by me <span class="review-count"></span></button>
+          <button type="button" class="review-tab" data-review-filter="reported" aria-pressed="false">Reported <span class="review-count"></span></button>
         </div>
         <div class="review-live" id="review-live" role="status" hidden>
           <span>Requests have changed since this list was drawn.</span>

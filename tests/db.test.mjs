@@ -435,6 +435,101 @@ check('a later named gift shows the name, and the donor is still counted once',
 check('donors cannot mark old gifts anonymous themselves',
   denied(await attempt(kofi, `update contributions set anonymous = false where need_id = $1`, [anonNeed])), true);
 
+/* ---------- reporting a request ---------- */
+const esi2 = await createUser('esi2@example.com', 'Esi Owusu');
+const yaw  = await createUser('yaw@example.com', 'Yaw Boateng');
+const reportTarget = await postAs(ama, { title: 'Report test', goal: 100 });
+const report = (who, id, reason = 'scam', details = null) => attempt(who, `select report_need($1, $2, $3)`, [id, reason, details]);
+check('visitors cannot report', denied(await report('anon', reportTarget)), true);
+check('posters cannot report their own request', await report(ama, reportTarget), "You can't report your own request.");
+check('the Trust Team acts from the queue instead', await report(trust, reportTarget),
+  'Trust Team members act on requests from the review queue instead of reporting them.');
+check('a reason is needed', await report(kofi, reportTarget, 'boring'), 'Choose why you are reporting this request.');
+check('"other" needs details', await report(kofi, reportTarget, 'other', '  '), 'Say what is wrong with this request.');
+check('a report is sent', (await as(kofi, `select report_need($1, 'scam', 'Same story as another request') as held`, [reportTarget]))[0].held, false);
+check('once per person', await report(kofi, reportTarget, 'duplicate'), 'You have already reported this request. The Trust Team will look into it.');
+check('nobody writes reports directly', denied(await attempt(kofi, `insert into need_reports (need_id, reporter_id, reason) values ($1, $2, 'scam')`, [reportTarget, kofi])), true);
+check('two reports do not pause it', [await report(esi2, reportTarget, 'duplicate'), await attempt(kofi, `select contribute($1, 5, 'momo')`, [reportTarget])], ['ok', 'ok']);
+check('the third report pauses it', (await as(yaw, `select report_need($1, 'other', 'Photo is from a news site') as held`, [reportTarget]))[0].held, true);
+check('everyone can see it is paused', (await as('anon', `select held_at is not null as held from needs where id = $1`, [reportTarget]))[0].held, true);
+check('a paused request takes no gifts', await attempt(esi2, `select contribute($1, 5, 'momo')`, [reportTarget]),
+  'This request is paused while the Trust Team looks into reports about it.');
+check('reporters see their own report; the poster and visitors see none; the Trust Team sees all', [
+  (await as(kofi, `select count(*)::int as n from need_reports`))[0].n,
+  (await as(ama, `select count(*)::int as n from need_reports`))[0].n,
+  denied(await attempt('anon', `select * from need_reports`)),
+  (await as(trust, `select count(*)::int as n from need_reports where need_id = $1`, [reportTarget]))[0].n,
+], [1, 0, true, 3]);
+check('the Trust Team sees who reported', (await as(trust, `select p.full_name from need_reports r join profiles p on p.id = r.reporter_id
+  where r.need_id = $1 order by r.id`, [reportTarget])).map(r => r.full_name), ['Kofi Asante', 'Esi Owusu', 'Yaw Boateng']);
+
+const resolve = (who, id, outcome, note = null) => attempt(who, `select resolve_reports($1, $2, $3)`, [id, outcome, note]);
+check('only the Trust Team acts on reports', await resolve(kofi, reportTarget, 'dismissed'), 'Only the Trust Team can act on reports.');
+check('removing needs a note for the poster', await resolve(trust, reportTarget, 'upheld', ' '),
+  'Add a note saying why the request is being removed. Its poster will see it.');
+check('dismissing the reports', await resolve(trust, reportTarget, 'dismissed'), 'ok');
+check('un-pauses the request and closes the reports', [
+  (await admin(`select held_at from needs where id = $1`, [reportTarget]))[0].held_at,
+  (await admin(`select array_agg(distinct status) as s from need_reports where need_id = $1`, [reportTarget]))[0].s,
+  await attempt(esi2, `select contribute($1, 5, 'momo')`, [reportTarget]),
+], [null, ['dismissed'], 'ok']);
+check('and is logged', (await admin(`select action from review_log where need_id = $1 order by id desc limit 1`, [reportTarget]))[0].action, 'dismissed 3 reports');
+check('with nothing open, there is nothing to act on', await resolve(trust, reportTarget, 'dismissed'), 'There are no open reports on this request.');
+
+const scamTarget = await postAs(ama, { title: 'Scam test', goal: 100 });
+await report(kofi, scamTarget, 'offensive');
+check('removing a reported request', await resolve(trust, scamTarget, 'upheld', 'The invoice was edited.'), 'ok');
+check('rejects it with the note for its poster, decided by that reviewer', [
+  (await admin(`select verification_status as s, verification_note as note from needs where id = $1`, [scamTarget]))[0],
+  (await admin(`select reviewer_id, status from need_reviews where need_id = $1`, [scamTarget]))[0],
+  (await as('anon', `select count(*)::int as n from needs where id = $1`, [scamTarget]))[0].n,
+], [{ s: 'rejected', note: 'The invoice was edited.' }, { reviewer_id: trust, status: 'rejected' }, 0]);
+check('and is logged', (await admin(`select action from review_log where need_id = $1 order by id desc limit 1`, [scamTarget]))[0].action, 'removed after 1 report');
+check('a removed request cannot be reported again', await report(esi2, scamTarget), 'This request is no longer available.');
+await report(ama, electricity, 'scam');
+check('a paid-out request cannot be removed', await resolve(trust, electricity, 'upheld', 'Fake'),
+  "This request has been paid out, so it can't be removed. Contact the people who gave to it directly.");
+
+/* ---------- thank-you notes ---------- */
+const thanksNeed = await postAs(ama, { title: 'Thanks test', goal: 20, proofName: 'fees.pdf' });
+const thanks = (who, message = 'Thank you all! The fees are paid.', photo = null) =>
+  attempt(who, `select post_need_update($1, $2, $3, 'class.jpg')`, [thanksNeed, message, photo]);
+check('not before the payout', await thanks(ama), 'You can post a thank-you once your request has been paid out.');
+await as(trust, `select set_need_checks($1, true, true, true)`, [thanksNeed]);
+await as(trust, `select set_need_verification($1, 'verified', 'Checked.')`, [thanksNeed]);
+await as(kofi, `select contribute($1, 20, 'momo')`, [thanksNeed]);
+await as(trust, `insert into storage.objects (bucket_id, name) values ('receipts', $1)`, [`${thanksNeed}/r.pdf`]);
+await as(trust, `select record_payout($1, 'Accra Academy', 'MP1234', $2, 'r.pdf')`, [thanksNeed, `${thanksNeed}/r.pdf`]);
+check('only the poster posts updates', await thanks(kofi), "That request isn't yours.");
+check('a message is needed', await thanks(ama, '   '), 'Write a short message for the people who gave.');
+check('a photo must be uploaded first', await thanks(ama, 'Hi', `${thanksNeed}/class.jpg`), "The photo didn't upload. Try attaching it again.");
+const photo = `${thanksNeed}/thanks-class.jpg`;
+check('others cannot upload photos for it', denied(await attempt(kofi, `insert into storage.objects (bucket_id, name) values ('updates', $1)`, [photo])), true);
+check('its poster can', await attempt(ama, `insert into storage.objects (bucket_id, name) values ('updates', $1)`, [photo]), 'ok');
+check('a thank-you is posted', await thanks(ama, 'Thank you all! The fees are paid.', photo), 'ok');
+check('nobody writes updates directly', denied(await attempt(ama, `insert into need_updates (need_id, message) values ($1, 'x')`, [thanksNeed])), true);
+check('the poster, its donors and the Trust Team read it; others do not', [
+  (await as(ama, `select count(*)::int as n from need_updates`))[0].n,
+  (await as(kofi, `select message from need_updates`)).map(r => r.message),
+  (await as(trust, `select count(*)::int as n from need_updates where need_id = $1`, [thanksNeed]))[0].n,
+  (await as(esi2, `select count(*)::int as n from need_updates`))[0].n,
+  denied(await attempt('anon', `select * from need_updates`)),
+], [1, ['Thank you all! The fees are paid.'], 1, 0, true]);
+check('its donors see the photo, others do not', [
+  (await as(kofi, `select count(*)::int as n from storage.objects where bucket_id = 'updates'`))[0].n,
+  (await as(esi2, `select count(*)::int as n from storage.objects where bucket_id = 'updates'`))[0].n,
+], [1, 0]);
+await as(ama, `delete from storage.objects where name = $1`, [photo]);
+check('a photo in use cannot be deleted', (await admin(`select count(*)::int as n from storage.objects where name = $1`, [photo]))[0].n, 1);
+for (let i = 0; i < 4; i++) await thanks(ama, `Update ${i + 2}`);
+check('at most five updates', await thanks(ama, 'One more'), 'You have already posted five updates on this request.');
+
+/* ---------- running the newest migrations a second time ---------- */
+for (const file of ['20261215000000_anonymous_gifts.sql', '20261216000000_reports_and_thanks.sql']) {
+  check(`${file} can be run again`, await db.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8')).then(() => 'ok', e => e.message), 'ok');
+}
+check('without losing anything', [(await admin(`select count(*)::int as n from need_reports`))[0].n, (await admin(`select count(*)::int as n from need_updates`))[0].n], [5, 5]);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 await db.close();
 process.exit(failed ? 1 : 0);

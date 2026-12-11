@@ -16,7 +16,9 @@
   const db = {
     /* window.__trustTeam = true signs in a Trust Team member, who also sees a pending and a rejected request */
     profiles: [{ id: user.id, full_name: 'Kofi Asante', role: 'donor', is_trust_team: !!window.__trustTeam },
-      { id: 'poster-1', full_name: 'Yaw Kwarteng', role: 'seeker', is_trust_team: false }],
+      { id: 'poster-1', full_name: 'Yaw Kwarteng', role: 'seeker', is_trust_team: false },
+      { id: 'reporter-1', full_name: 'Esi Owusu', role: 'donor', is_trust_team: false },
+      { id: 'reporter-2', full_name: 'Kwame Boateng', role: 'donor', is_trust_team: false }],
     needs: [
       needRow(1, 'Remote school fees', 'Education', 2000, 1450),
       needRow(2, 'Remote electricity bill', 'Utilities', 480, 320),
@@ -44,6 +46,12 @@
     payouts: [],
     need_resubmissions: [],
     need_reviews: window.__trustTeam ? [{ need_id: 5, reviewer_id: user.id, status: 'rejected' }] : [],
+    /* The Trust Team sees two open reports on request 2. Others see only their own reports. */
+    need_reports: window.__trustTeam ? [
+      { id: 1, need_id: 2, reporter_id: 'reporter-1', reason: 'scam', details: 'Same photo as another request', status: 'open', created_at: new Date(now - 3600000).toISOString() },
+      { id: 2, need_id: 2, reporter_id: 'reporter-2', reason: 'duplicate', details: null, status: 'open', created_at: new Date(now - 60000).toISOString() },
+    ] : [],
+    need_updates: [],
   };
   const calls = [];
   window.__db = db;
@@ -126,6 +134,14 @@
       }
       if (table === 'needs' && state.cols.includes('resubmissions:need_resubmissions(')) {
         out = out.map(n => ({ ...n, resubmissions: db.need_resubmissions.filter(r => r.need_id === n.id) }));
+      }
+      if (table === 'needs' && state.cols.includes('reports:need_reports(')) {
+        /* need_reports links to profiles twice, so the reporter embed must name its key */
+        if (!state.cols.includes('reporter:profiles!need_reports_reporter_id_fkey(')) {
+          return result(null, { code: 'PGRST201', message: "Could not embed because more than one relationship was found for 'need_reports' and 'profiles'" });
+        }
+        out = out.map(n => ({ ...n, reports: db.need_reports.filter(r => r.need_id === n.id)
+          .map(r => ({ ...r, reporter: db.profiles.find(p => p.id === r.reporter_id) || null })) }));
       }
       if (table === 'needs' && state.cols.includes('review:need_reviews(')) {
         out = out.map(n => ({ ...n, review: db.need_reviews.find(r => r.need_id === n.id) || null }));
@@ -218,6 +234,45 @@
           id_photo_path: args.p_id_photo_path || old?.id_photo_path, payee_type: args.p_payee_type, payee_name: args.p_payee_name,
           payee_phone: args.p_payee_phone, payee_reference: args.p_payee_reference });
         return { data: null, error: null };
+      }
+      if (name === 'report_need') {
+        const me = window.__session.user.id;
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        if (!need || need.verification_status === 'rejected') return fail('This request is no longer available.');
+        if (need.owner_id === me) return fail("You can't report your own request.");
+        if (db.need_reports.some(r => r.need_id === need.id && r.reporter_id === me)) {
+          return fail('You have already reported this request. The Trust Team will look into it.');
+        }
+        db.need_reports.push({ id: db.need_reports.length + 100, need_id: need.id, reporter_id: me, reason: args.p_reason,
+          details: args.p_details, status: 'open', created_at: new Date().toISOString() });
+        /* window.__otherReports: open reports from other people the page can't see */
+        const open = db.need_reports.filter(r => r.need_id === need.id && r.status === 'open').length + (window.__otherReports || 0);
+        if (open >= 3 && !need.held_at && !need.paid_out_at) {
+          need.held_at = new Date().toISOString();
+          return { data: true, error: null };
+        }
+        return { data: false, error: null };
+      }
+      if (name === 'resolve_reports') {
+        if (!db.profiles[0].is_trust_team) return fail('Only the Trust Team can act on reports.');
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        const open = db.need_reports.filter(r => r.need_id === need.id && r.status === 'open');
+        if (!open.length) return fail('There are no open reports on this request.');
+        open.forEach(r => { r.status = args.p_outcome; });
+        need.held_at = null;
+        if (args.p_outcome === 'upheld') {
+          Object.assign(need, { verification_status: 'rejected', verification_note: args.p_note, verified_by: 'SwipeHelp Trust Team' });
+        }
+        return { data: null, error: null };
+      }
+      if (name === 'post_need_update') {
+        const need = db.needs.find(n => n.id === args.p_need_id);
+        if (!need || need.owner_id !== window.__session.user.id) return fail("That request isn't yours.");
+        if (!need.paid_out_at) return fail('You can post a thank-you once your request has been paid out.');
+        const row = { id: db.need_updates.length + 1, need_id: need.id, author_id: need.owner_id, message: args.p_message,
+          photo_path: args.p_photo_path, photo_name: args.p_photo_name, created_at: new Date().toISOString() };
+        db.need_updates.unshift(row);
+        return { data: row, error: null };
       }
       /* The Trust Team rules from the migrations */
       if (name === 'set_need_checks' || name === 'set_need_verification') {

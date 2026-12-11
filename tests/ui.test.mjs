@@ -658,7 +658,7 @@ await test('trust team: reviewing in demo mode', async () => {
   await load();
   await evaluate(`Object.assign(AppState.user, { id: 'reviewer-1', isTrustTeam: true }); navigate('page-review', { onEnter: renderReview })`); await sleep(200);
   check('opens on the shared pending queue; nothing decided by this reviewer yet', [await reviewCounts(), await reviewItems()],
-    [['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)'], ['Rent for December']]);
+    [['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)'], ['Rent for December']]);
   const ticks = () => evaluate(`[...${reviewItem('Rent for December')}.querySelectorAll('[data-check]')].map(c => c.checked)`);
   check('shows the checks done so far', await ticks(), [true, false, false]);
   check('Verify waits for all three', [await evaluate(`${reviewButton('Rent for December', 'verified')}.disabled`),
@@ -681,10 +681,10 @@ await test('trust team: reviewing in demo mode', async () => {
 
   await evaluate(`document.querySelector('[data-review-filter=verified]').click()`); await sleep(100);
   check('Verified by me lists it', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'To pay out (0)', 'Verified by me (1)', 'Rejected by me (0)', 'Paid by me (0)'], ['Rent for December']]);
+    [['Pending (0)', 'To pay out (0)', 'Verified by me (1)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)'], ['Rent for December']]);
   await evaluate(`AppState.user.id = 'reviewer-2'; drawReviewList()`);
   check('another reviewer does not see it at all', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)'], []]);
+    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)'], []]);
   await evaluate(`AppState.user.id = 'reviewer-1'; drawReviewList()`);
   await tick('Rent for December', 'payee'); await sleep(100);
   check('unticking a check sends it back to pending', [await lastToast(), await evaluate(`AppState.needs.find(n => n.title === 'Rent for December').verified`)],
@@ -702,11 +702,11 @@ await test('trust team: reviewing in demo mode', async () => {
     ['Rejected. It no longer shows in the feed.', false]);
   await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
   check('and is listed under Rejected', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)'], ['Rent for December']]);
+    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (0)'], ['Rent for December']]);
   await evaluate(`${reviewButton('Rent for December', 'pending')}.click()`); await sleep(100);
   check('back to pending returns it to the feed', await evaluate(`AppState.needs.some(n => n.title === 'Rent for December')`), true);
   await evaluate(`navigate('page-review', { onEnter: renderReview })`); await sleep(100);
-  check('and reopening the page keeps every request', await reviewCounts(), ['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)']);
+  check('and reopening the page keeps every request', await reviewCounts(), ['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)']);
 });
 
 await test('trust team: page fits', async () => {
@@ -724,7 +724,7 @@ await test('supabase: trust team review', async () => {
   await loadRemote({ trustTeam: true });
   check('the profile says who is on the Trust Team', await evaluate(`[AppState.user.isTrustTeam, document.getElementById('dnav-review').hidden]`), [true, false]);
   await evaluate(`document.getElementById('dnav-review').click()`); await sleep(400);
-  check('the queue loads, with the requests this reviewer decided', await reviewCounts(), ['Pending (1)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)']);
+  check('the queue loads, with the requests this reviewer decided', await reviewCounts(), ['Pending (1)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
   check('with the poster\'s full name', await evaluate(`${reviewItem('Remote pending rent')}.querySelector('.meta').textContent.split(' · ')[0]`), 'Yaw Kwarteng (shown as Yaw K.)');
   check('and the ID and payee to check against', await evaluate(`[...${reviewItem('Remote pending rent')}.querySelectorAll('.review-details dd')].map(d => d.textContent)`),
     ['Ghana Card · GHA-725-0', 'Landlord: Mr Owusu · 0241234567 · Ref: Room 4']);
@@ -750,9 +750,9 @@ await test('supabase: trust team review', async () => {
   check('verifying is saved with the note', (await calls('rpc set_need_verification')).pop(), { p_need_id: 4, p_status: 'verified', p_note: null });
   check('and the database agrees', await evaluate(`__db.needs.find(n => n.id === 4).verification_status`), 'verified');
   check('the feed shows it verified', await evaluate(`AppState.needs.find(n => n.id === 4).verified`), true);
-  check('and it moves to Verified by me', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (1)', 'Rejected by me (1)', 'Paid by me (0)']);
+  check('and it moves to Verified by me', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (1)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
   await evaluate(`__db.need_reviews.find(r => r.need_id === 4).reviewer_id = 'someone-else'; renderReview()`); await sleep(300);
-  check('a request another reviewer decided is not listed', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)']);
+  check('a request another reviewer decided is not listed', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
 
   await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
   await evaluate(`${reviewButton('Remote rejected bill', 'pending')}.click()`); await sleep(300);
@@ -1032,7 +1032,7 @@ await test('supabase: live updates for the Trust Team', async () => {
   await evaluate(`document.activeElement.blur()`);
   await emit('UPDATE', 4, { verification_status: 'verified', identity_checked: true, document_checked: true, payee_checked: true }); await sleep(150);
   check('a request another reviewer verified leaves the shared queue, and is not listed as mine',
-    await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)']);
+    await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
 
   await evaluate(`document.querySelector('[data-review-filter=payout]').click()`); await sleep(100);
   const form = `${reviewItem('Remote funded laptop')}.querySelector('.payout-form')`;
@@ -1181,6 +1181,175 @@ await test('supabase: another window changes account', async () => {
   check('logging out there logs out here', await evaluate(`[AppState.user, AppState.currentPage]`), [null, 'page-landing']);
 });
 
+
+await test('supabase: reporting a request', async () => {
+  await loadRemote();
+  const reportBtn = `document.querySelector('#swipe-container .need-card [data-action="report"]')`;
+  check('each card has a Report button', await evaluate(`${reportBtn}.textContent.trim()`), 'Report');
+  check('but not on your own requests', await evaluate(`buildNeedCard({ ...AppState.needs[0], ownerId: AppState.user.id }).querySelector('[data-action="report"]')`), null);
+  await evaluate(`${reportBtn}.click()`); await sleep(250);
+  check('it opens the report form for that request', [await evaluate(`document.getElementById('modal-report').classList.contains('open')`),
+    await evaluate(`document.getElementById('report-need-title').textContent`), await evaluate(`document.activeElement.name`)], [true, 'Remote school fees', 'reason']);
+  const submit = () => evaluate(`document.getElementById('report-form').requestSubmit()`);
+  await submit(); await sleep(100);
+  check('a reason is needed', [await lastToast(), (await calls('rpc report_need')).length], ['Choose why you are reporting this request.', 0]);
+  await evaluate(`document.querySelector('#report-form [value=other]').click()`); await submit(); await sleep(100);
+  check('"Something else" needs details', await lastToast(), 'Say what is wrong with this request.');
+  await evaluate(`document.querySelector('#report-form [value=scam]').click(); document.getElementById('report-details').value = '  Same story as another request '`);
+  await submit(); await sleep(300);
+  check('the report is sent', (await calls('rpc report_need')).pop(), { p_need_id: 1, p_reason: 'scam', p_details: 'Same story as another request' });
+  check('the form closes and thanks them', [await evaluate(`document.querySelectorAll('.modal-overlay.open').length`), await lastToast()],
+    [0, 'Thanks for reporting. The Trust Team will look into it.']);
+  check('the card now says Reported, with focus back on it', [await evaluate(`${reportBtn}.textContent.trim()`),
+    await evaluate(`${reportBtn}.getAttribute('aria-disabled')`), await evaluate(`document.activeElement === ${reportBtn}`)], ['Reported', 'true', true]);
+  await evaluate(`${reportBtn}.click()`); await sleep(100);
+  check('it cannot be reported twice', [await lastToast(), (await calls('rpc report_need')).length],
+    ['You have reported this request. The Trust Team will look into it.', 1]);
+  check('one report does not pause it', await evaluate(`contributeBlockedReason(AppState.needs[0])`), '');
+
+  await loadRemote();
+  await evaluate(`__db.need_reports.push({ id: 9, need_id: 1, reporter_id: 'user-1', reason: 'scam', status: 'open', created_at: new Date().toISOString() }); loadAppData()`); await sleep(300);
+  check('reports are remembered between visits', await evaluate(`${reportBtn}.textContent.trim()`), 'Reported');
+
+  await loadRemote();
+  await evaluate(`window.__otherReports = 2; ${reportBtn}.click()`); await sleep(250);
+  await evaluate(`document.querySelector('#report-form [value=duplicate]').click(); document.getElementById('report-form').requestSubmit()`); await sleep(300);
+  check('the third report pauses the request', [await lastToast(), await evaluate(`document.querySelector('#swipe-container .verif-pill-held')?.textContent`),
+    await evaluate(`[document.getElementById('btn-contribute').textContent, document.getElementById('btn-contribute').getAttribute('aria-disabled')]`)],
+    ['Thanks for reporting. This request is now paused while the Trust Team checks it.', '⏸ Paused for review', ['Paused', 'true']]);
+  await evaluate(`document.activeElement.blur()`);
+  await right(); await sleep(ANIM);
+  check('and gifts are refused with the reason', [await lastToast(), await evaluate(`AppState.currentPage`)],
+    ['This request is paused while the Trust Team looks into reports about it.', 'page-discover']);
+  await evaluate(`__emitChange('UPDATE', { ...__db.needs[0], held_at: null })`); await sleep(200);
+  check('when the Trust Team reopens it, the card updates live',
+    [await evaluate(`!!document.querySelector('#swipe-container .verif-pill-held')`), await evaluate(`document.getElementById('btn-contribute').textContent`)], [false, 'Contribute']);
+});
+
+await test('reporting in demo mode', async () => {
+  await load(1440);
+  await evaluate(`document.querySelector('#swipe-container [data-action="report"]').click()`); await sleep(250);
+  await evaluate(`document.querySelector('#report-form [value=offensive]').click(); document.getElementById('report-form').requestSubmit()`); await sleep(200);
+  check('a report is kept on the request', [await lastToast(), await evaluate(`AppState.needs[0].reports.map(r => [r.reason, r.status])`),
+    await evaluate(`document.querySelector('#swipe-container [data-action="report"]').textContent.trim()`)],
+    ['Thanks for reporting. The Trust Team will look into it.', [['offensive', 'open']], 'Reported']);
+});
+
+await test('supabase: the Trust Team handles reports', async () => {
+  const openReported = async () => {
+    await loadRemote({ trustTeam: true });
+    await evaluate(`document.getElementById('dnav-review').click()`); await sleep(400);
+    await evaluate(`document.querySelector('[data-review-filter=reported]').click()`); await sleep(100);
+  };
+  await openReported();
+  const item = reviewItem('Remote electricity bill');
+  check('reported requests are listed with each report and who sent it', [
+    await evaluate(`${item}.querySelector('.review-status').textContent`),
+    await evaluate(`[...${item}.querySelectorAll('.report-list li')].map(li => li.querySelector('strong').textContent + ' | ' + li.querySelector('.report-by').textContent.split(' · ')[0])`)],
+    ['2 reports', ['Looks like a scam | Esi Owusu', 'Posted more than once | Kwame Boateng']]);
+  check('with what they said', await evaluate(`${item}.querySelector('.report-list li').textContent.includes('“Same photo as another request”')`), true);
+  await evaluate(`${item}.querySelector('[data-report-outcome=upheld]').click()`); await sleep(100);
+  check('removing needs a note for the poster', [await lastToast(), (await calls('rpc resolve_reports')).length, await evaluate(`document.activeElement.classList.contains('review-note')`)],
+    ['Add a note saying why the request is being removed. Its poster will see it.', 0, true]);
+  await evaluate(`${item}.querySelector('[data-report-outcome=dismissed]').click()`); await sleep(300);
+  check('dismissing the reports', [(await calls('rpc resolve_reports')).pop(), await lastToast()],
+    [{ p_need_id: 2, p_outcome: 'dismissed', p_note: null }, 'Reports dismissed. The request is open to gifts again.']);
+  check('empties the tab', [(await reviewCounts())[5], await evaluate(`document.querySelector('#review-list .review-empty')?.textContent`)], ['Reported (0)', 'No open reports.']);
+
+  await openReported();
+  await evaluate(`${item}.querySelector('.review-note').value = ' The bill belongs to someone else. '; ${item}.querySelector('[data-report-outcome=upheld]').click()`); await sleep(300);
+  check('removing a reported request', [(await calls('rpc resolve_reports')).pop(), await lastToast()],
+    [{ p_need_id: 2, p_outcome: 'upheld', p_note: 'The bill belongs to someone else.' }, 'Removed. Its poster can see your note.']);
+  check('rejects it with the note and takes it out of the feed',
+    [await evaluate(`[reviewStatus(AppState.review.find(n => n.id === 2)), AppState.review.find(n => n.id === 2).verifiedHow]`), await evaluate(`AppState.needs.some(n => n.id === 2)`)],
+    [['rejected', 'The bill belongs to someone else.'], false]);
+
+  await evaluate(`document.activeElement.blur(); __db.need_reports.push({ id: 7, need_id: 3, reporter_id: 'reporter-1', reason: 'offensive', details: null, status: 'open', created_at: new Date().toISOString() });
+    __emitChange('UPDATE', { ...__db.needs.find(n => n.id === 3), held_at: new Date().toISOString() })`); await sleep(900);
+  check('a request paused by reports arrives in the queue live', [(await reviewCounts())[5], await evaluate(`${reviewItem('Remote rent')}.querySelector('.review-status').textContent`)],
+    ['Reported (1)', '1 report · Paused']);
+});
+
+await test('supabase: thank-you notes', async () => {
+  await loadRemote();
+  await evaluate(`(() => {
+    const at = new Date().toISOString();
+    __db.contributions.push({ need_id: 2, donor_id: 'user-1', donor_name: 'Kofi A.', amount: '50', created_at: at });
+    __db.needs.find(n => n.id === 2).paid_out_at = at;
+    __db.needs.push({ ...__db.needs[0], id: 9, owner_id: 'user-1', title: 'My paid request', paid_out_at: at });
+    __db.payouts.push({ need_id: 9, reviewer_id: 'r', amount: '1450', paid_to: 'Accra Academy', reference: 'MP2', receipt_path: '9/receipt-b.pdf', receipt_name: 'b.pdf', paid_at: at });
+    __db.need_updates.push({ id: 1, need_id: 2, author_id: 'someone', message: 'Thank you so much!\\nThe lights are back on.', photo_path: '2/thanks-a.jpg', photo_name: 'a.jpg', created_at: at });
+    loadAppData();
+  })()`); await sleep(400);
+  check('thank-you notes are loaded with the user\'s data', (await calls('select need_updates')).length > 0, true);
+  await evaluate(`navigate('page-activity', { onEnter: renderActivity })`); await sleep(300);
+  const gift = `document.querySelector('#activity-list .activity-item')`;
+  check("a donor sees the poster's thank-you under their gift",
+    [await evaluate(`${gift}.querySelector('.thanks-heading').textContent`), await evaluate(`${gift}.querySelector('.thanks-message').textContent`)],
+    ['Update from Ama M.', 'Thank you so much!\nThe lights are back on.']);
+  check('with its photo, through a short-lived link', [(await calls('sign updates')).pop(), await evaluate(`${gift}.querySelector('.thanks-photo').getAttribute('src')`)],
+    ['2/thanks-a.jpg', '#signed-2/thanks-a.jpg']);
+
+  await evaluate(`AppState.user.role = 'seeker'; renderActivity()`);
+  const track = `[...document.querySelectorAll('.request-track')].find(e => e.querySelector('h3').textContent === 'My paid request')`;
+  check('once paid out, the poster can post a thank-you', await evaluate(`${track}.querySelector('[data-thanks]').textContent.trim()`), 'Post a thank-you');
+  await evaluate(`${track}.querySelector('[data-thanks]').click()`); await sleep(100);
+  check('the form opens with focus on the message', await evaluate(`document.activeElement.name`), 'message');
+  const form = `${track}.querySelector('.thanks-form')`;
+  const fill = (message, file) => evaluate(`(() => { const f = ${form}; const dt = new DataTransfer();
+    ${file ? `dt.items.add(new File([new Uint8Array(${file.size})], ${JSON.stringify(file.name)}, { type: ${JSON.stringify(file.type)} }));` : ''}
+    f.photo.files = dt.files; f.message.value = ${JSON.stringify(message)}; f.requestSubmit(); })()`);
+  await fill('  ', null); await sleep(100);
+  check('a message is needed', [await lastToast(), (await calls('rpc post_need_update')).length], ['Write a short message for the people who gave.', 0]);
+  await fill('Thank you!', { name: 'big.jpg', type: 'image/jpeg', size: 6 * 1048576 }); await sleep(300);
+  check('a photo over 5 MB is refused before uploading', [await lastToast(), (await calls('upload updates')).length], ['That photo is too large. The limit is 5 MB.', 0]);
+  await fill('Thank you!', { name: 'notes.pdf', type: 'application/pdf', size: 10 }); await sleep(300);
+  check('and so is anything but a photo', await lastToast(), 'Choose a JPG, PNG or WebP photo.');
+  await evaluate(`__emitChange('UPDATE', { ...__db.needs.find(n => n.id === 9), donor_count: 4 })`); await sleep(200);
+  check('live updates leave the open form alone', await evaluate(`!!${form}`), true);
+  await fill('  Thank you all! The fees are paid.  ', { name: 'class.jpg', type: 'image/jpeg', size: 10 }); await sleep(400);
+  const upload = (await calls('upload updates')).pop();
+  check("the photo goes in the request's folder", upload.path.startsWith('9/thanks-'), true);
+  check('and the thank-you is posted with it', (await calls('rpc post_need_update')).pop(),
+    { p_need_id: 9, p_message: 'Thank you all! The fees are paid.', p_photo_path: upload.path, p_photo_name: 'class.jpg' });
+  check('it shows under the request', [await lastToast(), await evaluate(`${track}.querySelector('.thanks-message').textContent`),
+    await evaluate(`${track}.querySelector('[data-thanks]').textContent.trim()`), await evaluate(`document.activeElement === ${track}`)],
+    ['Posted. Everyone who gave can see it now.', 'Thank you all! The fees are paid.', 'Post another update', true]);
+
+  await evaluate(`window.__fail['rpc post_need_update'] = { code: 'P0001', message: 'You have already posted five updates on this request.' }; ${track}.querySelector('[data-thanks]').click()`);
+  await fill('One more', { name: 'b.jpg', type: 'image/jpeg', size: 10 }); await sleep(400);
+  check('if posting fails, it says why and removes the photo', [await lastToast(), (await calls('remove updates')).length],
+    ['You have already posted five updates on this request.', 1]);
+  check('requests not yet paid out have no thank-you button',
+    await evaluate(`buildRequestTracker({ ...AppState.needs[0], ownerId: 'user-1', paidOutAt: null }).includes('data-thanks')`), false);
+});
+
+await test('installing the app', async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
+  const shell = [...fs.readFileSync(path.join(root, 'sw.js'), 'utf8').match(/const SHELL = \[([\s\S]*?)\];/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]).filter(f => f !== './');
+  check('every icon and offline file exists', [...manifest.icons.map(i => i.src), ...shell, 'icons/apple-touch-icon.png', 'icons/og-image.png']
+    .filter(f => !fs.existsSync(path.join(root, f))), []);
+  check('the manifest has the icons browsers need to install it',
+    [manifest.display, manifest.icons.some(i => i.sizes === '192x192'), manifest.icons.some(i => i.sizes === '512x512'), manifest.icons.some(i => i.purpose === 'maskable')],
+    ['standalone', true, true, true]);
+
+  await load(375);
+  check('the page links its manifest and home-screen icon',
+    await evaluate(`[document.querySelector('link[rel=manifest]').getAttribute('href'), document.querySelector('link[rel=apple-touch-icon]').getAttribute('href')]`),
+    ['manifest.webmanifest', 'icons/apple-touch-icon.png']);
+  check('shared links get a title, description and picture', await evaluate(`['og:title', 'og:description', 'og:image'].map(p => !!document.querySelector('meta[property="' + p + '"]')?.content)`),
+    [true, true, true]);
+  check('opened from a file, no service worker is registered', await evaluate(`navigator.serviceWorker?.controller ?? null`), null);
+  await evaluate(`navigate('page-profile', { onEnter: renderProfile })`); await sleep(100);
+  check('until the browser offers to install, nothing is shown', await evaluate(`document.getElementById('profile-install').hidden`), true);
+  await evaluate(`window.__prompted = 0; const e = new Event('beforeinstallprompt', { cancelable: true });
+    e.prompt = async () => { window.__prompted++; }; e.userChoice = Promise.resolve({ outcome: 'accepted' }); window.dispatchEvent(e); 1`);
+  check('then Profile offers Install', [await evaluate(`document.getElementById('profile-install').hidden`), await evaluate(`document.getElementById('btn-install').hidden`)], [false, false]);
+  await evaluate(`document.getElementById('btn-install').click()`); await sleep(100);
+  check('which opens the browser\'s install prompt, once', [await evaluate(`window.__prompted`), await evaluate(`document.getElementById('profile-install').hidden`)], [1, true]);
+  await evaluate(`window.dispatchEvent(new Event('appinstalled'))`); await sleep(50);
+  check('and says when it is installed', await lastToast(), 'SwipeHelp is installed. Open it from your home screen.');
+});
 
 await test('supabase: a slow saved sign-in', async () => {
   await loadRemote({ sessionDelay: 2000 });
