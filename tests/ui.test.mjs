@@ -660,7 +660,7 @@ await test('trust team: reviewing in demo mode', async () => {
   await load();
   await evaluate(`Object.assign(AppState.user, { id: 'reviewer-1', isTrustTeam: true }); navigate('page-review', { onEnter: renderReview })`); await sleep(200);
   check('opens on the shared pending queue; nothing decided by this reviewer yet', [await reviewCounts(), await reviewItems()],
-    [['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)'], ['Rent for December']]);
+    [['Pending (1)', 'To pay out (0)', 'Reported (0)', 'Verified (0)', 'Rejected (0)', 'Paid out (0)'], ['Rent for December']]);
   const ticks = () => evaluate(`[...${reviewItem('Rent for December')}.querySelectorAll('[data-check]')].map(c => c.checked)`);
   check('shows the checks done so far', await ticks(), [true, false, false]);
   check('Verify waits for all three', [await evaluate(`${reviewButton('Rent for December', 'verified')}.disabled`),
@@ -682,11 +682,11 @@ await test('trust team: reviewing in demo mode', async () => {
     [true, 'SwipeHelp Trust Team', 'Lease confirmed with the landlord.']);
 
   await evaluate(`document.querySelector('[data-review-filter=verified]').click()`); await sleep(100);
-  check('Verified by me lists it', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'To pay out (0)', 'Verified by me (1)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)'], ['Rent for December']]);
+  check('Verified lists it', [await reviewCounts(), await reviewItems()],
+    [['Pending (0)', 'To pay out (0)', 'Reported (0)', 'Verified (1)', 'Rejected (0)', 'Paid out (0)'], ['Rent for December']]);
   await evaluate(`AppState.user.id = 'reviewer-2'; drawReviewList()`);
   check('another reviewer does not see it at all', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)'], []]);
+    [['Pending (0)', 'To pay out (0)', 'Reported (0)', 'Verified (0)', 'Rejected (0)', 'Paid out (0)'], []]);
   await evaluate(`AppState.user.id = 'reviewer-1'; drawReviewList()`);
   await tick('Rent for December', 'payee'); await sleep(100);
   check('unticking a check sends it back to pending', [await lastToast(), await evaluate(`AppState.needs.find(n => n.title === 'Rent for December').verified`)],
@@ -704,11 +704,11 @@ await test('trust team: reviewing in demo mode', async () => {
     ['Rejected. It no longer shows in the feed.', false]);
   await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
   check('and is listed under Rejected', [await reviewCounts(), await reviewItems()],
-    [['Pending (0)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (0)'], ['Rent for December']]);
+    [['Pending (0)', 'To pay out (0)', 'Reported (0)', 'Verified (0)', 'Rejected (1)', 'Paid out (0)'], ['Rent for December']]);
   await evaluate(`${reviewButton('Rent for December', 'pending')}.click()`); await sleep(100);
   check('back to pending returns it to the feed', await evaluate(`AppState.needs.some(n => n.title === 'Rent for December')`), true);
   await evaluate(`navigate('page-review', { onEnter: renderReview })`); await sleep(100);
-  check('and reopening the page keeps every request', await reviewCounts(), ['Pending (1)', 'To pay out (0)', 'Verified by me (0)', 'Rejected by me (0)', 'Paid by me (0)', 'Reported (0)']);
+  check('and reopening the page keeps every request', await reviewCounts(), ['Pending (1)', 'To pay out (0)', 'Reported (0)', 'Verified (0)', 'Rejected (0)', 'Paid out (0)']);
 });
 
 await test('trust team: page fits', async () => {
@@ -726,7 +726,7 @@ await test('supabase: trust team review', async () => {
   await loadRemote({ trustTeam: true });
   check('the profile says who is on the Trust Team', await evaluate(`[AppState.user.isTrustTeam, document.getElementById('dnav-review').hidden]`), [true, false]);
   await evaluate(`document.getElementById('dnav-review').click()`); await sleep(400);
-  check('the queue loads, with the requests this reviewer decided', await reviewCounts(), ['Pending (1)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
+  check('the queue loads, with the requests this reviewer decided', await reviewCounts(), ['Pending (1)', 'To pay out (1)', 'Reported (1)', 'Verified (0)', 'Rejected (1)', 'Paid out (0)']);
   check('with the poster\'s full name', await evaluate(`${reviewItem('Remote pending rent')}.querySelector('.meta').textContent.split(' · ')[0]`), 'Yaw Kwarteng (shown as Yaw K.)');
   check('and the ID and payee to check against', await evaluate(`[...${reviewItem('Remote pending rent')}.querySelectorAll('.review-details dd')].map(d => d.textContent)`),
     ['Ghana Card · GHA-725-0', 'Landlord: Mr Owusu · 0241234567 · Ref: Room 4']);
@@ -752,9 +752,9 @@ await test('supabase: trust team review', async () => {
   check('verifying is saved with the note', (await calls('rpc set_need_verification')).pop(), { p_need_id: 4, p_status: 'verified', p_note: null });
   check('and the database agrees', await evaluate(`__db.needs.find(n => n.id === 4).verification_status`), 'verified');
   check('the feed shows it verified', await evaluate(`AppState.needs.find(n => n.id === 4).verified`), true);
-  check('and it moves to Verified by me', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (1)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
+  check('and it moves to Verified by me', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Reported (1)', 'Verified (1)', 'Rejected (1)', 'Paid out (0)']);
   await evaluate(`__db.need_reviews.find(r => r.need_id === 4).reviewer_id = 'someone-else'; renderReview()`); await sleep(300);
-  check('a request another reviewer decided is not listed', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
+  check('a request another reviewer decided is not listed', await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Reported (1)', 'Verified (0)', 'Rejected (1)', 'Paid out (0)']);
 
   await evaluate(`document.querySelector('[data-review-filter=rejected]').click()`); await sleep(100);
   await evaluate(`${reviewButton('Remote rejected bill', 'pending')}.click()`); await sleep(300);
@@ -882,8 +882,8 @@ await test('trust team: paying out in demo mode', async () => {
   check('and a receipt', [await lastToast(), await evaluate(`document.activeElement.name`)], ['Attach the payment receipt.', 'receipt']);
   await evaluate(`(() => { const dt = new DataTransfer(); dt.items.add(new File(['x'], 'ecg receipt.pdf', { type: 'application/pdf' })); ${form}.receipt.files = dt.files; ${form}.requestSubmit(); })()`);
   await sleep(200);
-  check('recording it moves it to Paid by me', [await lastToast(), (await reviewCounts())[1], (await reviewCounts())[4]],
-    ['Payout recorded. Everyone who gave can now see the receipt.', 'To pay out (0)', 'Paid by me (1)']);
+  check('recording it moves it to Paid out', [await lastToast(), (await reviewCounts())[1], (await reviewCounts())[5]],
+    ['Payout recorded. Everyone who gave can now see the receipt.', 'To pay out (0)', 'Paid out (1)']);
   await evaluate(`document.querySelector('[data-review-filter=paid]').click()`); await sleep(100);
   check('where it shows the payout and its receipt, and the review is final',
     [await evaluate(`${reviewItem(title)}.querySelector('.review-status').textContent`),
@@ -919,13 +919,13 @@ await test('supabase: paying out', async () => {
   check('the receipt goes in the request\'s folder', [upload.path.startsWith('6/receipt-'), upload.path.endsWith('-receipt.pdf')], [true, true]);
   check('and the payout is recorded with it', (await calls('rpc record_payout')).pop(),
     { p_need_id: 6, p_paid_to: 'Compu Ghana Ltd', p_reference: 'MP123456', p_receipt_path: upload.path, p_receipt_name: 'receipt.pdf' });
-  check('it moves to Paid by me', [(await reviewCounts())[1], (await reviewCounts())[4]], ['To pay out (0)', 'Paid by me (1)']);
+  check('it moves to Paid out', [(await reviewCounts())[1], (await reviewCounts())[5]], ['To pay out (0)', 'Paid out (1)']);
   await evaluate(`document.querySelector('[data-review-filter=paid]').click()`); await sleep(100);
   await evaluate(`${reviewItem('Remote funded laptop')}.querySelector('[data-receipt]').click()`); await sleep(200);
   check('the receipt opens through a short-lived link', (await calls('sign receipts')).pop(), upload.path);
   await evaluate(`renderReview()`); await sleep(300);
-  check('and is still there after reloading', [(await reviewCounts())[4], await evaluate(`${reviewItem('Remote funded laptop')}.querySelector('.review-status').textContent`)],
-    ['Paid by me (1)', 'Paid out']);
+  check('and is still there after reloading', [(await reviewCounts())[5], await evaluate(`${reviewItem('Remote funded laptop')}.querySelector('.review-status').textContent`)],
+    ['Paid out (1)', 'Paid out']);
 });
 
 await test('supabase: donors and posters see where the money went', async () => {
@@ -1034,7 +1034,7 @@ await test('supabase: live updates for the Trust Team', async () => {
   await evaluate(`document.activeElement.blur()`);
   await emit('UPDATE', 4, { verification_status: 'verified', identity_checked: true, document_checked: true, payee_checked: true }); await sleep(150);
   check('a request another reviewer verified leaves the shared queue, and is not listed as mine',
-    await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Verified by me (0)', 'Rejected by me (1)', 'Paid by me (0)', 'Reported (1)']);
+    await reviewCounts(), ['Pending (0)', 'To pay out (1)', 'Reported (1)', 'Verified (0)', 'Rejected (1)', 'Paid out (0)']);
 
   await evaluate(`document.querySelector('[data-review-filter=payout]').click()`); await sleep(100);
   const form = `${reviewItem('Remote funded laptop')}.querySelector('.payout-form')`;
@@ -1256,7 +1256,7 @@ await test('supabase: the Trust Team handles reports', async () => {
   await evaluate(`${item}.querySelector('[data-report-outcome=dismissed]').click()`); await sleep(300);
   check('dismissing the reports', [(await calls('rpc resolve_reports')).pop(), await lastToast()],
     [{ p_need_id: 2, p_outcome: 'dismissed', p_note: null }, 'Reports dismissed. The request is open to gifts again.']);
-  check('empties the tab', [(await reviewCounts())[5], await evaluate(`document.querySelector('#review-list .review-empty')?.textContent`)], ['Reported (0)', 'No open reports.']);
+  check('empties the tab', [(await reviewCounts())[2], await evaluate(`document.querySelector('#review-list .review-empty')?.textContent`)], ['Reported (0)', 'No open reports.']);
 
   await openReported();
   await evaluate(`${item}.querySelector('.review-note').value = ' The bill belongs to someone else. '; ${item}.querySelector('[data-report-outcome=upheld]').click()`); await sleep(300);
@@ -1268,7 +1268,7 @@ await test('supabase: the Trust Team handles reports', async () => {
 
   await evaluate(`document.activeElement.blur(); __db.need_reports.push({ id: 7, need_id: 3, reporter_id: 'reporter-1', reason: 'offensive', details: null, status: 'open', created_at: new Date().toISOString() });
     __emitChange('UPDATE', { ...__db.needs.find(n => n.id === 3), held_at: new Date().toISOString() })`); await sleep(900);
-  check('a request paused by reports arrives in the queue live', [(await reviewCounts())[5], await evaluate(`${reviewItem('Remote rent')}.querySelector('.review-status').textContent`)],
+  check('a request paused by reports arrives in the queue live', [(await reviewCounts())[2], await evaluate(`${reviewItem('Remote rent')}.querySelector('.review-status').textContent`)],
     ['Reported (1)', '1 report · Paused']);
 });
 
@@ -1604,20 +1604,22 @@ await test('supabase: ordinary accounts have no second step', async () => {
 await test('supabase: Trust Team overview', async () => {
   await loadRemote({ trustTeam: true });
   await evaluate(`navigate('page-review', { onEnter: renderReview })`); await sleep(500);
-  const cards = await evaluate(`[...document.querySelectorAll('#overview-grid .overview-card')].map(c => [...c.children].map(e => e.textContent))`);
-  check('it shows the numbers', cards, [
-    ['Waiting for review', '1'], ['To pay out', '1'], ['Open reports', '2'], ['Paused', '0', 'by reports'],
-    ['Taking gifts', '3', '1 ending within 7 days'], ['Raised', 'GH₵ 2,300.50', 'GH₵ 800 in the last 30 days'],
-    ['Paid out', 'GH₵ 500', '1 request'], ['Gifts', '14', 'from 9 donors'],
-    ['Time to review', '5.5 hrs', 'average, last 90 days'], ['Time to pay out', '30 hrs', 'after the last gift, last 90 days']]);
-  check('open reports stand out', await evaluate(`document.querySelector('[data-overview-tab=reported]').classList.contains('is-warn')`), true);
-  await evaluate(`document.querySelector('[data-overview-tab=reported]').click()`); await sleep(100);
-  check('a card opens its tab', [await evaluate(`AppState.reviewFilter`), await evaluate(`document.activeElement.dataset.reviewFilter`)], ['reported', 'reported']);
-  await evaluate(`__overview = { pending: 0, toPayOut: 0, openReports: 0, paused: 0, open: 0, endingSoon: 0, raised: 0, raised30: 0, paidOut: 0, paidCount: 0, gifts: 0, donors: 0, reviewHours: 0.2, payoutHours: 100 }; renderTrustOverview()`); await sleep(200);
+  const stats = () => evaluate(`[...document.querySelectorAll('#overview-grid .overview-stat')].map(c => [...c.children].map(e => e.textContent))`);
+  check('it shows the money and how fast the team works', await stats(), [
+    ['Raised', 'GH₵ 2,300.50', 'GH₵ 800 in 30 days'], ['Paid out', 'GH₵ 500', '1 request'],
+    ['Taking gifts', '3', '1 ending this week'], ['Gifts', '14', 'from 9 donors'],
+    ['Time to review', '5.5 hrs', 'on average'], ['Time to pay out', '30 hrs', 'after the last gift']]);
+  check('as a list of terms for screen readers, under a heading', await evaluate(`[document.getElementById('overview-grid').tagName,
+    document.querySelectorAll('#overview-grid dt').length, document.getElementById('overview-title').textContent]`), ['DL', 6, 'Overview']);
+  check('tabs with work waiting stand out', await evaluate(`[...document.querySelectorAll('.review-tab.has-work')].map(t => t.dataset.reviewFilter)`), ['pending', 'payout', 'reported']);
+  check('the tabs come in two labelled groups', await evaluate(`[...document.querySelectorAll('.review-tab-group')].map(g => [g.querySelector('.review-tab-label').textContent, g.querySelectorAll('.review-tab').length])`),
+    [['Team queue', 3], ['Your decisions', 3]]);
+  await evaluate(`__overview = { pending: 0, toPayOut: 0, openReports: 0, paused: 2, open: 0, endingSoon: 0, raised: 0, raised30: 0, paidOut: 0, paidCount: 0, gifts: 0, donors: 0, reviewHours: 0.2, payoutHours: 100 }; renderTrustOverview()`); await sleep(200);
   check('short and long times read well', await evaluate(`[...document.querySelectorAll('#overview-grid .overview-value')].slice(-2).map(e => e.textContent)`), ['12 min', '4.2 days']);
+  check('paused requests are called out', await evaluate(`document.querySelector('.overview-note.is-warn')?.textContent`), '2 paused by reports');
   await evaluate(`__fail['rpc trust_overview'] = { message: 'boom' }; renderTrustOverview()`); await sleep(200);
   check('if it fails, the queue still works without it', [await evaluate(`document.getElementById('trust-overview').hidden`), await evaluate(`document.querySelectorAll('[data-review-filter]').length`)], [true, 6]);
-  for (const w of [375, 1440]) {
+  for (const w of [320, 375, 1440]) {
     await evaluate(`delete __fail['rpc trust_overview']; renderTrustOverview()`);
     await send('Emulation.setDeviceMetricsOverride', { width: w, height: 900, deviceScaleFactor: 1, mobile: w < 900 }); await sleep(300);
     check(`overview ${w}px fits`, await evaluate(`document.getElementById('overview-grid').getBoundingClientRect().right <= ${w}`), true);

@@ -2427,7 +2427,10 @@ function drawReviewList() {
   document.querySelectorAll('[data-review-filter]').forEach(tab => {
     const f = tab.dataset.reviewFilter;
     tab.setAttribute('aria-pressed', String(f === filter));
-    tab.querySelector('.review-count').textContent = `(${all.filter(n => inReviewTab(n, f)).length})`;
+    const count = all.filter(n => inReviewTab(n, f)).length;
+    tab.querySelector('.review-count').textContent = `(${count})`;
+    /* Team tabs with work in them stand out */
+    tab.classList.toggle('has-work', count > 0 && ['pending', 'payout', 'reported'].includes(f));
   });
 
   const shown = all.filter(n => inReviewTab(n, filter));
@@ -3405,29 +3408,22 @@ async function renderTrustOverview() {
   }
   const money = v => formatGHS(roundMoney(Number(v) || 0));
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const cards = [
-    { label: 'Waiting for review', value: o.pending, tab: 'pending' },
-    { label: 'To pay out', value: o.toPayOut, tab: 'payout' },
-    { label: 'Open reports', value: o.openReports, tab: 'reported', warn: o.openReports > 0 },
-    { label: 'Paused', value: o.paused, note: 'by reports' },
-    { label: 'Taking gifts', value: o.open, note: `${o.endingSoon} ending within 7 days` },
-    { label: 'Raised', value: money(o.raised), note: `${money(o.raised30)} in the last 30 days` },
+  /* The tabs below already count what's waiting, so this shows the money and how fast the team works */
+  const stats = [
+    { label: 'Raised', value: money(o.raised), note: `${money(o.raised30)} in 30 days` },
     { label: 'Paid out', value: money(o.paidOut), note: plural(o.paidCount, 'request', 'requests') },
+    { label: 'Taking gifts', value: o.open,
+      note: o.paused ? `${o.paused} paused by reports` : `${o.endingSoon} ending this week`, warn: o.paused > 0 },
     { label: 'Gifts', value: o.gifts, note: o.donors === null ? '' : `from ${plural(o.donors, 'donor', 'donors')}` },
-    { label: 'Time to review', value: hoursLabel(o.reviewHours), note: 'average, last 90 days' },
-    { label: 'Time to pay out', value: hoursLabel(o.payoutHours), note: 'after the last gift, last 90 days' },
+    { label: 'Time to review', value: hoursLabel(o.reviewHours), note: 'on average' },
+    { label: 'Time to pay out', value: hoursLabel(o.payoutHours), note: 'after the last gift' },
   ];
-  document.getElementById('overview-grid').innerHTML = cards.map(c => {
-    const inner = `<span class="overview-label">${c.label}</span><span class="overview-value">${c.value}</span>${c.note ? `<span class="overview-note">${escapeHtml(c.note)}</span>` : ''}`;
-    return c.tab
-      ? `<button type="button" class="overview-card${c.warn ? ' is-warn' : ''}" data-overview-tab="${c.tab}">${inner}</button>`
-      : `<div class="overview-card">${inner}</div>`;
-  }).join('');
-  document.querySelectorAll('[data-overview-tab]').forEach(btn => btn.addEventListener('click', () => {
-    const tab = document.querySelector(`[data-review-filter="${btn.dataset.overviewTab}"]`);
-    tab?.click();
-    tab?.focus();
-  }));
+  document.getElementById('overview-grid').innerHTML = stats.map(c => `
+    <div class="overview-stat">
+      <dt class="overview-label">${c.label}</dt>
+      <dd class="overview-value">${c.value}</dd>
+      ${c.note ? `<dd class="overview-note${c.warn ? ' is-warn' : ''}">${escapeHtml(c.note)}</dd>` : ''}
+    </div>`).join('');
   box.hidden = false;
 }
 
