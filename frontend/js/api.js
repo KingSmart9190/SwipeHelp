@@ -27,6 +27,7 @@ const Backend = (() => {
   /* need_reports has two links to profiles (reporter and resolver), so the embed names one */
   const REPORT_COLUMNS = 'id, reason, details, status, created_at, reporter:profiles!need_reports_reporter_id_fkey(full_name)';
   const PHOTO_LIMIT = 5 * 1048576;
+  const NOTE_COLUMNS = 'id, kind, need_id, title, body, created_at, read_at';
 
   /* ---------- errors ---------- */
 
@@ -151,6 +152,11 @@ const Backend = (() => {
       photoName: row.photo_name || null, at: Date.parse(row.created_at) };
   }
 
+  function noteFromRow(row) {
+    return { id: row.id, kind: row.kind, needId: row.need_id, title: row.title, body: row.body || '',
+      at: Date.parse(row.created_at), read: !!row.read_at };
+  }
+
   function reportFromRow(row) {
     return { id: row.id, reason: row.reason, details: row.details || '', status: row.status,
       reporterName: one(row.reporter)?.full_name || 'A user', at: Date.parse(row.created_at) };
@@ -217,6 +223,9 @@ const Backend = (() => {
         photoUrl: file ? URL.createObjectURL(file) : null, at: Date.now() };
     },
     async updatePhotoUrl() { return null; },
+    async loadNotifications() { return []; },
+    async markNotificationsRead() {},
+    watchNotifications() { return () => {}; },
     /* The page applies the changes to the request itself */
     async resubmitNeed() { return null; },
     async postNeed({ title, category, goal, story, deadline, file, details }, user) {
@@ -447,6 +456,29 @@ const Backend = (() => {
           const row = payload.new && Object.keys(payload.new).length ? payload.new : null;
           onChange({ type: payload.eventType, id: row?.id ?? payload.old?.id, need: row ? toNeed(row) : null });
         })
+        .subscribe();
+      return () => { client.removeChannel(channel); };
+    },
+
+    /* The newest 50, newest first */
+    async loadNotifications() {
+      const { data, error } = await client.from('notifications').select(NOTE_COLUMNS)
+        .order('created_at', { ascending: false }).limit(50);
+      failWith(error, 'Could not load your notifications.');
+      return data.map(noteFromRow);
+    },
+
+    async markNotificationsRead() {
+      const { error } = await client.rpc('mark_notifications_read');
+      failWith(error, 'Could not update your notifications.');
+    },
+
+    /* Calls back with each new notification for this user as it is written. Returns a function that stops it. */
+    watchNotifications(userId, onNew) {
+      const channel = client
+        .channel('notifications-live')
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${userId}` },
+          payload => { if (payload.new?.id) onNew(noteFromRow(payload.new)); })
         .subscribe();
       return () => { client.removeChannel(channel); };
     },
