@@ -2,7 +2,7 @@
    Network first: online, every file comes fresh from the site, so a new deploy shows straight
    away; the copy kept here is used only when the network fails. Requests to Supabase and other
    sites are left alone, so data is never served from this cache. */
-const CACHE = 'swipehelp-v1';
+const CACHE = 'swipehelp-v2';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'css/style.css',
   'js/vendor/supabase-js-2.119.0.js', 'js/config.js', 'js/api.js', 'js/swipe.js', 'js/app.js', 'js/pages.js',
@@ -40,5 +40,33 @@ self.addEventListener('fetch', event => {
       if (cached) return cached;
       throw err;
     }
+  })());
+});
+
+/* Phone notifications, sent by the send-push function (supabase/functions/send-push) */
+self.addEventListener('push', event => {
+  let note = {};
+  try { note = event.data ? event.data.json() : {}; } catch { note = { title: event.data?.text() }; }
+  event.waitUntil(self.registration.showNotification(note.title || 'SwipeHelp', {
+    body: note.body || '',
+    tag: note.tag,
+    data: { url: note.url || './' },
+    icon: 'icons/icon-192.png',
+    badge: 'icons/icon-192.png',
+  }));
+});
+
+/* Tapping one opens the app at that notification, reusing an open window if there is one */
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || './', self.registration.scope).href;
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const open = windows.find(w => new URL(w.url).origin === self.location.origin);
+    if (open) {
+      await open.focus();
+      return open.navigate(url);
+    }
+    return self.clients.openWindow(url);
   })());
 });

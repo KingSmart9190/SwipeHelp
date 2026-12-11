@@ -13,14 +13,16 @@ function openModal(modalId) {
   if (!m) return;
   /* Remember what opened the first modal, so closing returns focus there */
   if (!document.querySelector('.modal-overlay.open')) modalOpener = document.activeElement;
-  closeModals(false);
+  closeModals(false, true);
   document.body.classList.add('modal-open');
   m.classList.add('open');
   const firstInput = m.querySelector('input:not([type="radio"])');
   if (firstInput) setTimeout(() => firstInput.focus(), 150);
 }
 
-function closeModals(restoreFocus = true) {
+/* A locked modal (two-step sign-in) stays open until it is finished or left with `force` */
+function closeModals(restoreFocus = true, force = false) {
+  if (!force && document.querySelector('.modal-overlay.open[data-locked]')) return;
   const wasOpen = !!document.querySelector('.modal-overlay.open');
   document.querySelectorAll('.modal-overlay').forEach(m => m.classList.remove('open'));
   document.body.classList.remove('modal-open');
@@ -179,6 +181,8 @@ function initModals() {
     const button = e.currentTarget;
     setBusy(button, true, 'Logging out…');
     try {
+      /* The next person on this device shouldn't get this account's notifications */
+      await turnOffPush().catch(() => {});
       await Backend.signOut();
     } catch (err) {
       showToast(err.message, 'error');
@@ -205,6 +209,10 @@ function setBusy(button, busy, busyLabel) {
 
 /* Signed in: open the app and, with a backend, load the user's data */
 async function enterApp(user, page = 'page-discover') {
+  if (user.secondStep) {
+    await openSecondStep(user);
+    return;
+  }
   AppState.user = user;
   /* Nothing from the landing page stays open over the app */
   closeModals(false);
@@ -250,7 +258,7 @@ async function loadAppData() {
   if (AppState.currentPage === 'page-discover') renderDiscover();
   if (AppState.currentPage === 'page-activity') renderActivity();
   if (AppState.currentPage === 'page-profile') renderProfile();
-  loadNotifications();
+  await loadNotifications();
 }
 
 /* Another window signed in as someone else. The browser shares one session between windows, so
@@ -268,6 +276,7 @@ async function switchAccount(user) {
 
 function leaveApp(message) {
   stopLiveUpdates();
+  closeModals(false, true);
   closeProfileEdit();
   closeNotifications(false);
   AppState.reset();
@@ -1172,7 +1181,7 @@ function initPasswordReset() {
     showToast('Your password has been changed.', 'success');
   });
 
-  Backend.onPasswordRecovery(() => openModal('modal-new-password'));
+  Backend.onPasswordRecovery(() => openNewPassword(false));
 }
 
 /* ============================================================
@@ -1325,8 +1334,10 @@ function scheduleReviewReload() {
     } catch {
       return;
     }
-    if (AppState.currentPage === 'page-review') redrawReviewWhenIdle();
-    else if (AppState.currentPage === 'page-profile') renderProfile();
+    if (AppState.currentPage === 'page-review') {
+      redrawReviewWhenIdle();
+      renderTrustOverview();
+    } else if (AppState.currentPage === 'page-profile') renderProfile();
   }, 500);
 }
 
@@ -2186,6 +2197,8 @@ function renderActivity() {
       </div>`).join('');
   }
 
+  document.getElementById('share-impact-row').hidden = !helped;
+
   const section = (title, body) => `<section class="activity-section"><h3 class="section-title">${title}</h3>${body}</section>`;
   const requestsHtml = mine.length
     ? mine.map(buildRequestTracker).join('')
@@ -2244,6 +2257,7 @@ function renderProfile() {
   const roleLabel = user.isTrustTeam ? 'Trust Team reviewer' : ROLE_LABELS[user.role] || '';
   setT('profile-role', roleLabel);
   document.getElementById('profile-role').hidden = !roleLabel;
+  renderAccountSettings();
 
   if (user.isTrustTeam) {
     const review = AppState.review;
@@ -2386,6 +2400,7 @@ async function renderReview() {
     const rejected = (AppState.review || []).filter(n => reviewStatus(n) === 'rejected');
     AppState.review = [...AppState.needs, ...rejected];
     drawReviewList();
+    renderTrustOverview();
     return;
   }
 
@@ -2402,6 +2417,7 @@ async function renderReview() {
     return;
   }
   if (AppState.currentPage === 'page-review') drawReviewList();
+  renderTrustOverview();
 }
 
 function drawReviewList() {
@@ -3077,6 +3093,471 @@ function initNotifications() {
   renderBells();
 }
 
+/* Open the notification a phone notification was about, once the app has loaded */
+function openNotificationById(id) {
+  const note = AppState.notifications.find(n => n.id === id);
+  if (note) openNotificationTarget(note);
+}
+
+/* ============================================================
+   TWO-STEP SIGN-IN (Trust Team)
+   Trust Team accounts can move money, so after the password they also enter a code from an
+   authenticator app. The database refuses Trust Team actions from a session without it.
+   ============================================================ */
+let secondStepFactor = null;
+let secondStepKind = null;
+
+async function openSecondStep(user) {
+  const setup = user.secondStep === 'enroll';
+  secondStepKind = user.secondStep;
+  secondStepFactor = null;
+  document.getElementById('second-step-sub').textContent = setup
+    ? 'Trust Team accounts can move money, so they need a code from your phone as well as your password. Set it up once; after that you enter a code each time you log in.'
+    : 'Enter the 6-digit code from your authenticator app to open the review queue.';
+  document.getElementById('second-step-setup').hidden = !setup;
+  document.getElementById('second-step-qr').removeAttribute('src');
+  document.getElementById('second-step-secret').textContent = '';
+  document.getElementById('second-step-form').reset();
+  openModal('modal-second-step');
+  try {
+    const started = await Backend.startSecondStep(user.secondStep);
+    secondStepFactor = started.factorId;
+    if (setup) {
+      document.getElementById('second-step-qr').src = started.qr;
+      document.getElementById('second-step-secret').textContent = started.secret.replace(/(.{4})(?=.)/g, '$1 ');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function initSecondStep() {
+  const form = document.getElementById('second-step-form');
+  if (!form) return;
+  const input = form.code;
+  input.addEventListener('input', () => { input.value = input.value.replace(/\D/g, '').slice(0, 6); });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (!/^\d{6}$/.test(input.value)) {
+      showToast('Enter the 6-digit code from your authenticator app.', 'error');
+      input.focus();
+      return;
+    }
+    if (!secondStepFactor) {
+      showToast('Still getting ready. Try again in a moment.', 'error');
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Checking…');
+    let user;
+    try {
+      user = await Backend.finishSecondStep(secondStepFactor, input.value);
+    } catch (err) {
+      showToast(err.message, 'error');
+      input.select();
+      return;
+    } finally {
+      setBusy(button, false);
+    }
+    const wasSetup = secondStepKind === 'enroll';
+    closeModals(false, true);
+    form.reset();
+    if (wasSetup) showToast('Two-step sign-in is on. Next time, you will enter a code from the app after your password.', 'success');
+    await enterApp(user);
+  });
+  document.getElementById('second-step-logout').addEventListener('click', async () => {
+    try { await Backend.signOut(); } catch { /* leaving anyway */ }
+    leaveApp();
+  });
+}
+
+/* ============================================================
+   ACCOUNT SETTINGS: phone notifications, password, your data, deleting the account
+   ============================================================ */
+function renderAccountSettings() {
+  const trust = !!AppState.user?.isTrustTeam;
+  /* Trust Team accounts are removed by the project owner, not from here */
+  document.getElementById('delete-row').hidden = trust;
+  renderPushRow();
+}
+
+function openNewPassword(changing) {
+  document.getElementById('new-password-title').textContent = changing ? 'Change your password' : 'Choose a new password';
+  document.getElementById('new-password-sub').textContent = changing
+    ? "Choose a new password. You'll use it the next time you log in."
+    : "You're signed in from your reset link. Choose a new password to finish.";
+  openModal('modal-new-password');
+}
+
+/* ---------- phone notifications ---------- */
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const installedApp = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function pushAvailable() {
+  return Backend.mode !== 'demo' && !!Backend.pushKey && /^https?:$/.test(window.location.protocol)
+    && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+
+async function currentPushSubscription() {
+  if (!pushAvailable()) return null;
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+async function renderPushRow() {
+  const row = document.getElementById('push-row');
+  const status = document.getElementById('push-status');
+  const button = document.getElementById('btn-push');
+  /* iPhones only allow it once SwipeHelp is on the Home Screen */
+  if (!pushAvailable()) {
+    const iosTab = Backend.mode !== 'demo' && !!Backend.pushKey && isIos() && !installedApp();
+    row.hidden = !iosTab;
+    if (iosTab) {
+      status.textContent = 'On iPhone and iPad, first add SwipeHelp to your Home Screen (Share, then Add to Home Screen), then turn this on from there.';
+      button.hidden = true;
+    }
+    return;
+  }
+  row.hidden = false;
+  button.hidden = false;
+  const sub = await currentPushSubscription().catch(() => null);
+  const blocked = Notification.permission === 'denied';
+  button.textContent = sub ? 'Turn off' : 'Turn on';
+  button.disabled = blocked && !sub;
+  status.textContent = sub
+    ? 'On for this device. You get a notification when something happens, even with SwipeHelp closed.'
+    : blocked
+      ? "Notifications are blocked for SwipeHelp in this browser. Allow them in the browser's site settings, then come back here."
+      : 'Get a notification on this device when something happens, even with SwipeHelp closed.';
+}
+
+function keyBytes(base64url) {
+  const raw = atob(base64url.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - base64url.length % 4) % 4));
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+
+async function turnOnPush() {
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    throw new Error(permission === 'denied'
+      ? "Notifications are blocked for SwipeHelp in this browser. Allow them in the browser's site settings, then try again."
+      : 'Notifications were not allowed.');
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription()
+    || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(Backend.pushKey) });
+  await Backend.savePushDevice(sub);
+}
+
+async function turnOffPush() {
+  const sub = await currentPushSubscription();
+  if (!sub) return;
+  try {
+    await Backend.removePushDevice(sub.endpoint);
+  } finally {
+    await sub.unsubscribe();
+  }
+}
+
+/* ---------- your data ---------- */
+function myDataExport() {
+  const user = AppState.user;
+  const iso = t => (t ? new Date(t).toISOString() : null);
+  return {
+    exportedAt: new Date().toISOString(),
+    profile: { name: user.name, email: user.email || null, role: user.role, trustTeam: !!user.isTrustTeam },
+    requests: myRequests().map(n => ({
+      id: n.id, title: n.title, category: n.category, story: n.story, moreStory: n.storyMore || null,
+      location: n.location || null, goal: n.goal, raised: n.amount, donors: n.donors, deadline: n.deadline || null,
+      status: reviewStatus(n),
+      payout: AppState.payouts.get(n.id)
+        ? (({ amount, paidTo, reference, paidAt }) => ({ amount, paidTo, reference, paidAt: iso(paidAt) }))(AppState.payouts.get(n.id))
+        : null,
+      thankYous: (AppState.updates.get(n.id) || []).map(u => ({ message: u.message, postedAt: iso(u.at) })),
+    })),
+    gifts: AppState.activityLog.filter(e => e.type === 'donation').map(e => ({
+      requestId: e.needId, request: e.title, amount: e.amount, date: iso(e.ts),
+    })),
+    savedRequests: AppState.saved.map(id => ({ id, title: findNeed(id)?.title || null })),
+    reportedRequests: [...AppState.reported],
+    notifications: AppState.notifications.map(n => ({ title: n.title, body: n.body, date: iso(n.at), read: n.read })),
+  };
+}
+
+function downloadFile(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* ---------- deleting the account ---------- */
+async function openDeleteAccount() {
+  const blocked = document.getElementById('delete-blocked');
+  const form = document.getElementById('delete-account-form');
+  form.reset();
+  blocked.hidden = true;
+  form.hidden = false;
+  openModal('modal-delete-account');
+  let reason = null;
+  try {
+    reason = await Backend.accountDeletionBlocker();
+  } catch (err) {
+    reason = err.message;
+  }
+  if (reason) {
+    blocked.textContent = reason;
+    blocked.hidden = false;
+    form.hidden = true;
+  }
+}
+
+function initAccountSettings() {
+  document.getElementById('btn-change-password')?.addEventListener('click', () => openNewPassword(true));
+  document.getElementById('btn-download-data')?.addEventListener('click', () => {
+    if (!AppState.user) return;
+    const json = JSON.stringify(myDataExport(), null, 2);
+    downloadFile(`swipehelp-my-data-${new Date().toISOString().slice(0, 10)}.json`, new Blob([json], { type: 'application/json' }));
+    showToast('Your data is downloading.', 'success');
+  });
+  document.getElementById('btn-push')?.addEventListener('click', async e => {
+    const button = e.currentTarget;
+    const on = button.textContent === 'Turn off';
+    setBusy(button, true, on ? 'Turning off…' : 'Turning on…');
+    try {
+      if (on) await turnOffPush();
+      else await turnOnPush();
+      showToast(on ? 'Phone notifications are off for this device.' : 'Phone notifications are on for this device.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Could not change notifications. Please try again.', 'error');
+    } finally {
+      setBusy(button, false);
+      renderPushRow();
+    }
+  });
+  document.getElementById('btn-delete-account')?.addEventListener('click', openDeleteAccount);
+  document.getElementById('delete-account-form')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const form = e.currentTarget;
+    if (form.confirm.value.trim().toUpperCase() !== 'DELETE') {
+      showToast('Type DELETE to confirm.', 'error');
+      form.confirm.focus();
+      return;
+    }
+    const button = form.querySelector('[type="submit"]');
+    setBusy(button, true, 'Deleting…');
+    try {
+      await turnOffPush().catch(() => {});
+      await Backend.deleteAccount();
+    } catch (err) {
+      showToast(err.message, 'error');
+      return;
+    } finally {
+      setBusy(button, false);
+    }
+    leaveApp('Your account has been deleted.');
+  });
+}
+
+/* ============================================================
+   TRUST TEAM OVERVIEW (top of the review queue)
+   ============================================================ */
+function hoursLabel(h) {
+  if (h === null || h === undefined) return '–';
+  const hours = Number(h);
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} min`;
+  if (hours < 48) return `${Math.round(hours * 10) / 10} hrs`;
+  return `${Math.round(hours / 2.4) / 10} days`;
+}
+
+/* Demo mode has no database: work out what we can from the requests on screen */
+function demoOverview() {
+  const all = AppState.review || AppState.needs;
+  const open = all.filter(n => reviewStatus(n) === 'verified' && !n.paidOutAt && n.amount < n.goal);
+  const raised = roundMoney(all.reduce((s, n) => s + n.amount, 0));
+  return {
+    pending: all.filter(n => reviewStatus(n) === 'pending').length,
+    toPayOut: all.filter(n => inReviewTab(n, 'payout')).length,
+    openReports: all.reduce((s, n) => s + (n.reports || []).filter(r => r.status === 'open').length, 0),
+    paused: all.filter(n => n.heldAt && !n.paidOutAt).length,
+    open: open.length,
+    endingSoon: open.filter(n => { const d = daysLeft(n.deadline); return d !== null && d >= 0 && d <= 7; }).length,
+    raised, raised30: raised, paidOut: 0, paidCount: 0,
+    gifts: all.reduce((s, n) => s + n.donors, 0), donors: null,
+    reviewHours: null, payoutHours: null,
+  };
+}
+
+async function renderTrustOverview() {
+  const box = document.getElementById('trust-overview');
+  if (!box || !AppState.user?.isTrustTeam) return;
+  let o;
+  try {
+    o = Backend.mode === 'demo' ? demoOverview() : await Backend.loadTrustOverview();
+  } catch {
+    o = null;
+  }
+  if (!o) {
+    box.hidden = true;
+    return;
+  }
+  const money = v => formatGHS(roundMoney(Number(v) || 0));
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const cards = [
+    { label: 'Waiting for review', value: o.pending, tab: 'pending' },
+    { label: 'To pay out', value: o.toPayOut, tab: 'payout' },
+    { label: 'Open reports', value: o.openReports, tab: 'reported', warn: o.openReports > 0 },
+    { label: 'Paused', value: o.paused, note: 'by reports' },
+    { label: 'Taking gifts', value: o.open, note: `${o.endingSoon} ending within 7 days` },
+    { label: 'Raised', value: money(o.raised), note: `${money(o.raised30)} in the last 30 days` },
+    { label: 'Paid out', value: money(o.paidOut), note: plural(o.paidCount, 'request', 'requests') },
+    { label: 'Gifts', value: o.gifts, note: o.donors === null ? '' : `from ${plural(o.donors, 'donor', 'donors')}` },
+    { label: 'Time to review', value: hoursLabel(o.reviewHours), note: 'average, last 90 days' },
+    { label: 'Time to pay out', value: hoursLabel(o.payoutHours), note: 'after the last gift, last 90 days' },
+  ];
+  document.getElementById('overview-grid').innerHTML = cards.map(c => {
+    const inner = `<span class="overview-label">${c.label}</span><span class="overview-value">${c.value}</span>${c.note ? `<span class="overview-note">${escapeHtml(c.note)}</span>` : ''}`;
+    return c.tab
+      ? `<button type="button" class="overview-card${c.warn ? ' is-warn' : ''}" data-overview-tab="${c.tab}">${inner}</button>`
+      : `<div class="overview-card">${inner}</div>`;
+  }).join('');
+  document.querySelectorAll('[data-overview-tab]').forEach(btn => btn.addEventListener('click', () => {
+    const tab = document.querySelector(`[data-review-filter="${btn.dataset.overviewTab}"]`);
+    tab?.click();
+    tab?.focus();
+  }));
+  box.hidden = false;
+}
+
+/* ============================================================
+   SHARE YOUR IMPACT
+   A picture for WhatsApp or Instagram, drawn here. It names no one who was helped.
+   ============================================================ */
+const HEART_PATH = 'M12 21s-9-6-9-11a6 6 0 0 1 9-5.2A6 6 0 0 1 21 10c0 5-9 11-9 11z';
+let impactBlob = null;
+
+function impactFacts() {
+  const { total, helped } = donationStats();
+  const categories = [...new Set(AppState.activityLog.filter(e => e.type === 'donation')
+    .map(e => findNeed(e.needId)?.category || e.category).filter(Boolean))];
+  return { total, helped, categories };
+}
+
+function siteAddress() {
+  return /^https?:$/.test(window.location.protocol) && !/^(localhost|127\.)/.test(window.location.hostname)
+    ? window.location.host : 'swipehelp.netlify.app';
+}
+
+async function drawImpactImage(showAmount) {
+  const { total, helped, categories } = impactFacts();
+  const size = 1080;
+  const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size });
+  const ctx = canvas.getContext('2d');
+  await document.fonts?.ready;
+  const font = (weight, px) => `${weight} ${px}px Inter, "Segoe UI", system-ui, sans-serif`;
+  const heart = (x, y, scale, color) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = color;
+    ctx.fill(new Path2D(HEART_PATH));
+    ctx.restore();
+  };
+
+  ctx.fillStyle = '#f8f4ec';
+  ctx.fillRect(0, 0, size, size);
+  /* Soft hearts in the background */
+  heart(760, 80, 16, 'rgba(242,165,22,0.13)');
+  heart(-60, 640, 14, 'rgba(21,122,82,0.08)');
+
+  /* Logo */
+  ctx.fillStyle = '#157a52';
+  ctx.beginPath();
+  ctx.roundRect(80, 80, 96, 96, 26);
+  ctx.fill();
+  heart(98, 96, 2.5, '#ffffff');
+  ctx.fillStyle = '#111827';
+  ctx.font = font(700, 48);
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SwipeHelp', 200, 130);
+
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#374151';
+  ctx.font = font(600, 56);
+  ctx.fillText("I've helped", 80, 400);
+  ctx.fillStyle = '#157a52';
+  ctx.font = font(800, 190);
+  const count = String(helped);
+  ctx.fillText(count, 72, 590);
+  const countWidth = ctx.measureText(count).width;
+  ctx.font = font(800, 84);
+  ctx.fillText(helped === 1 ? 'person' : 'people', 72 + countWidth + 28, 590);
+
+  let y = 680;
+  if (showAmount) {
+    ctx.fillStyle = '#8a5200';
+    ctx.font = font(700, 60);
+    ctx.fillText(`${formatGHS(total)} given`, 80, y);
+    y += 80;
+  }
+  if (categories.length) {
+    ctx.fillStyle = '#5b6472';
+    ctx.font = font(500, 42);
+    ctx.fillText(`with ${categories.slice(0, 4).join(', ').replace(/, ([^,]*)$/, ' and $1').toLowerCase()}`, 80, y);
+  }
+
+  /* Call to action */
+  ctx.fillStyle = '#157a52';
+  ctx.beginPath();
+  ctx.roundRect(80, 880, 920, 120, 60);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = font(600, 40);
+  ctx.textAlign = 'center';
+  ctx.fillText(`Help someone too at ${siteAddress()}`, 540, 953);
+  ctx.textAlign = 'left';
+
+  return new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+}
+
+async function refreshImpactImage() {
+  const showAmount = document.getElementById('impact-amount').checked;
+  impactBlob = await drawImpactImage(showAmount);
+  const img = document.getElementById('impact-preview');
+  if (img.src.startsWith('blob:')) URL.revokeObjectURL(img.src);
+  img.src = URL.createObjectURL(impactBlob);
+  const { total, helped } = impactFacts();
+  img.alt = `I've helped ${helped} ${helped === 1 ? 'person' : 'people'} on SwipeHelp${showAmount ? `, ${formatGHS(total)} given` : ''}.`;
+  const file = new File([impactBlob], 'swipehelp-impact.png', { type: 'image/png' });
+  document.getElementById('btn-impact-share').hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
+}
+
+function initShareImpact() {
+  document.getElementById('btn-share-impact')?.addEventListener('click', async () => {
+    openModal('modal-share-impact');
+    await refreshImpactImage();
+    document.querySelector('#modal-share-impact .btn:not([hidden])')?.focus();
+  });
+  document.getElementById('impact-amount')?.addEventListener('change', refreshImpactImage);
+  document.getElementById('btn-impact-download')?.addEventListener('click', () => {
+    if (impactBlob) downloadFile('swipehelp-impact.png', impactBlob);
+  });
+  document.getElementById('btn-impact-share')?.addEventListener('click', async () => {
+    if (!impactBlob) return;
+    const { helped } = impactFacts();
+    try {
+      await navigator.share({
+        files: [new File([impactBlob], 'swipehelp-impact.png', { type: 'image/png' })],
+        text: `I've helped ${helped} ${helped === 1 ? 'person' : 'people'} on SwipeHelp. Help someone too: https://${siteAddress()}`,
+      });
+    } catch (err) {
+      if (err.name !== 'AbortError') showToast('Could not share. Download the image instead.', 'error');
+    }
+  });
+}
+
 /* ============================================================
    SEARCH AND FILTERS (Discover)
    ============================================================ */
@@ -3218,6 +3699,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   /* Until we know whether a saved sign-in exists, cover the page. Otherwise someone could open
      Log in while their saved account loads behind it, and land in that account on closing it. */
+  /* ?note=12 comes from tapping a phone notification */
+  const noteId = Number(new URLSearchParams(window.location.search).get('note')) || null;
+  if (noteId) history.replaceState(null, '', window.location.pathname + window.location.hash);
   const bootLoader = document.getElementById('boot-loader');
   if (Backend.mode !== 'demo') bootLoader.hidden = false;
   Backend.init()
@@ -3227,7 +3711,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const entering = enterApp(user);
         bootLoader.hidden = true;
         await entering;
-        if (Backend.isPasswordRecovery) openModal('modal-new-password');
+        if (noteId) openNotificationById(noteId);
+        if (Backend.isPasswordRecovery) openNewPassword(false);
       } else if (sharedId) {
         showSharedPreview(sharedId);
       }
@@ -3252,6 +3737,9 @@ document.addEventListener('DOMContentLoaded', () => {
   initInstall();
   initNotifications();
   initSearch();
+  initSecondStep();
+  initAccountSettings();
+  initShareImpact();
 
   /* Category chip filters (mobile chips + desktop sidebar filters) */
   initChipFilters();

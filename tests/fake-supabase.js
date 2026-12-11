@@ -245,6 +245,16 @@
           payee_phone: args.p_payee_phone, payee_reference: args.p_payee_reference });
         return { data: null, error: null };
       }
+      if (name === 'trust_overview') {
+        return { data: window.__overview || { pending: 1, toPayOut: 1, openReports: 2, paused: 0, open: 3, endingSoon: 1,
+          raised: '2300.50', raised30: '800', paidOut: '500', paidCount: 1, gifts: 14, donors: 9, reviewHours: 5.5, payoutHours: 30 }, error: null };
+      }
+      if (name === 'account_deletion_blocker') return { data: window.__deleteBlocker || null, error: null };
+      if (name === 'delete_my_account') {
+        window.__session = null;
+        return { data: null, error: null };
+      }
+      if (name === 'save_push_subscription' || name === 'remove_push_subscription') return { data: null, error: null };
       if (name === 'mark_notifications_read') {
         db.notifications.forEach(n => { n.read_at ||= new Date().toISOString(); });
         return { data: null, error: null };
@@ -333,8 +343,8 @@
         calls.push({ key: 'auth signUp', payload: { email, meta: options.data } });
         return { data: { session: null, user: { id: 'new' } }, error: null };
       },
-      async signOut() {
-        calls.push({ key: 'auth signOut' });
+      async signOut(options) {
+        calls.push({ key: 'auth signOut', payload: options?.scope || null });
         window.__session = null;
         listeners.forEach(fn => fn('SIGNED_OUT', null));
         return { error: null };
@@ -342,6 +352,34 @@
       async resetPasswordForEmail(email, options) { calls.push({ key: 'auth reset', payload: { email, options } }); return { data: {}, error: failure('auth reset') }; },
       async updateUser(attrs) { calls.push({ key: 'auth updateUser', payload: Object.keys(attrs) }); return { data: {}, error: failure('auth updateUser') }; },
       onAuthStateChange(fn) { listeners.push(fn); return { data: { subscription: { unsubscribe() {} } } }; },
+      /* Two-step sign-in. Trust Team sessions start fully signed in unless a test sets
+         window.__aal = 'aal1'; window.__factor is 'verified' (an app is set up) or 'none'. The code 123456 is right. */
+      mfa: {
+        async getAuthenticatorAssuranceLevel() {
+          calls.push({ key: 'auth mfa level' });
+          const current = window.__aal || (window.__trustTeam ? 'aal2' : 'aal1');
+          const next = window.__factor === 'verified' || (!window.__factor && window.__trustTeam) ? 'aal2' : 'aal1';
+          return { data: { currentLevel: current, nextLevel: current === 'aal2' ? 'aal2' : next }, error: null };
+        },
+        async listFactors() {
+          calls.push({ key: 'auth mfa listFactors' });
+          const all = window.__factor === 'verified' ? [{ id: 'factor-1', factor_type: 'totp', status: 'verified' }]
+            : window.__factor === 'unverified' ? [{ id: 'factor-old', factor_type: 'totp', status: 'unverified' }] : [];
+          return { data: { all, totp: all.filter(f => f.status === 'verified') }, error: null };
+        },
+        async unenroll({ factorId }) { calls.push({ key: 'auth mfa unenroll', payload: factorId }); return { data: {}, error: null }; },
+        async enroll(args) {
+          calls.push({ key: 'auth mfa enroll', payload: args.factorType });
+          return { data: { id: 'factor-new', totp: { qr_code: 'data:image/svg+xml;utf-8,<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>', secret: 'JBSWY3DPEHPK3PXP' } }, error: null };
+        },
+        async challengeAndVerify({ factorId, code }) {
+          calls.push({ key: 'auth mfa verify', payload: { factorId, code } });
+          if (code !== '123456') return { data: null, error: { message: 'Invalid TOTP code entered' } };
+          window.__aal = 'aal2';
+          window.__factor = 'verified';
+          return { data: {}, error: null };
+        },
+      },
     },
     storage: {
       from(bucket) {

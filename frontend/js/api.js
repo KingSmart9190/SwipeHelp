@@ -72,6 +72,8 @@ const Backend = (() => {
       role: profile?.role || authUser.user_metadata?.role || 'donor',
       initials: initialsOf(name),
       isTrustTeam: !!profile?.is_trust_team,
+      /* Trust Team sessions need an authenticator code too: 'enroll' (first time), 'verify', or null */
+      secondStep: null,
     };
   }
 
@@ -226,6 +228,14 @@ const Backend = (() => {
     async loadNotifications() { return []; },
     async markNotificationsRead() {},
     watchNotifications() { return () => {}; },
+    async startSecondStep() { return null; },
+    async finishSecondStep() { return null; },
+    pushKey: '',
+    async savePushDevice() {},
+    async removePushDevice() {},
+    async loadTrustOverview() { return null; },
+    async accountDeletionBlocker() { return null; },
+    async deleteAccount() {},
     /* The page applies the changes to the request itself */
     async resubmitNeed() { return null; },
     async postNeed({ title, category, goal, story, deadline, file, details }, user) {
@@ -281,7 +291,13 @@ const Backend = (() => {
     const { data: profile, error } = await client
       .from('profiles').select('full_name, role, is_trust_team').eq('id', session.user.id).maybeSingle();
     failWith(error, 'Could not load your profile.');
-    return toUser(session.user, profile);
+    const user = toUser(session.user, profile);
+    if (user.isTrustTeam) {
+      const { data: level, error: levelError } = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+      failAuth(levelError);
+      if (level.currentLevel !== 'aal2') user.secondStep = level.nextLevel === 'aal2' ? 'verify' : 'enroll';
+    }
+    return user;
   }
 
   const remote = {
@@ -655,6 +671,70 @@ const Backend = (() => {
       const { data, error } = await client.storage.from('proofs').createSignedUrl(path, 60, { download: fileName || true });
       failWith(error, 'Could not open the document. Please try again.');
       return data.signedUrl;
+    },
+
+    /* ---------- two-step sign-in (Trust Team) ---------- */
+
+    /* 'enroll' gives back a QR code and key to add to an authenticator app; 'verify' uses the one added before */
+    async startSecondStep(kind) {
+      const { data: factors, error } = await client.auth.mfa.listFactors();
+      failAuth(error);
+      if (kind === 'verify') {
+        const factor = (factors.totp || []).find(f => f.status === 'verified');
+        if (!factor) throw new Error('No authenticator app is set up for this account.');
+        return { factorId: factor.id };
+      }
+      /* A setup that was started but never finished would block a new one */
+      for (const f of (factors.all || []).filter(f => f.status === 'unverified')) {
+        await client.auth.mfa.unenroll({ factorId: f.id });
+      }
+      const { data, error: enrollError } = await client.auth.mfa.enroll({ factorType: 'totp', friendlyName: `SwipeHelp ${new Date().toISOString().slice(0, 10)}` });
+      failAuth(enrollError);
+      return { factorId: data.id, qr: data.totp.qr_code, secret: data.totp.secret };
+    },
+
+    async finishSecondStep(factorId, code) {
+      const { error } = await client.auth.mfa.challengeAndVerify({ factorId, code });
+      if (error) throw new Error(/invalid|expired/i.test(error.message)
+        ? "That code didn't work. Codes change every 30 seconds, so enter the one showing now."
+        : error.message);
+      const { data } = await client.auth.getSession();
+      return userFromSession(data.session);
+    },
+
+    /* ---------- phone notifications ---------- */
+    pushKey: config.pushPublicKey || '',
+
+    async savePushDevice(subscription) {
+      const { endpoint, keys } = subscription.toJSON();
+      const { error } = await client.rpc('save_push_subscription', { p_endpoint: endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth });
+      failWith(error, 'Could not turn on notifications. Please try again.');
+    },
+
+    async removePushDevice(endpoint) {
+      const { error } = await client.rpc('remove_push_subscription', { p_endpoint: endpoint });
+      failWith(error, 'Could not turn off notifications. Please try again.');
+    },
+
+    /* ---------- Trust Team overview ---------- */
+    async loadTrustOverview() {
+      const { data, error } = await client.rpc('trust_overview');
+      failWith(error, 'Could not load the overview.');
+      return data;
+    },
+
+    /* ---------- deleting your account ---------- */
+    async accountDeletionBlocker() {
+      const { data, error } = await client.rpc('account_deletion_blocker');
+      failWith(error, 'Could not check your account. Please try again.');
+      return data || null;
+    },
+
+    async deleteAccount() {
+      const { error } = await client.rpc('delete_my_account');
+      failWith(error, 'Could not delete your account. Please try again.');
+      /* The account is gone, so only this browser's copy of the session is left to clear */
+      await client.auth.signOut({ scope: 'local' }).catch(() => {});
     },
   };
 
