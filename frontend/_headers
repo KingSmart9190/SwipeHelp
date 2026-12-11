@@ -1,0 +1,9 @@
+# Netlify response headers (https://docs.netlify.com/routing/headers/)
+
+# Browsers expect the app manifest to say what it is
+/manifest.webmanifest
+  Content-Type: application/manifest+json
+
+# Always check for a new service worker, so updates reach installed apps
+/sw.js
+  Cache-Control: no-cache
